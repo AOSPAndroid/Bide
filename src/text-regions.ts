@@ -16,6 +16,13 @@ export type TextRegion={id:string;text:string;script?:string;left:number;top:num
 // weight when that is bundled: "Roboto-Light" → Roboto Light, "OpenSans-
 // SemiBoldItalic" → Open Sans SemiBold, "Inter-Bold" → Inter. (A light Roboto
 // line used to become Liberation Sans Regular: other shapes, twice the ink.)
+// The app's own copy of a PDF font's family (Liberation Sans for
+// "ABCDEE+LiberationSans-Bold"), or undefined: look-alikes (Arial set in
+// Liberation Sans) are not the family itself.
+export function sameFamily(name:string,families:readonly string[]=[]){
+ const n=name.replace(/^[A-Z]{6}\+/,'').replace(/^bide-(?!sans3)/i,''),key=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,''),k=key(n);
+ return families.some(f=>k.startsWith(key(f))&&/^(thin|hairline|extralight|ultralight|light|regular|book|normal|roman|medium|semibold|demibold|demi|bold|extrabold|ultrabold|black|heavy|italic|oblique|mt|ps)*$/.test(k.slice(key(f).length)))?fallbackFont(name,families):undefined;
+}
 export function fallbackFont(name:string,families:readonly string[]=[]){
  // Fonts Bide exported carry a "bide-" PostScript name ("bide-raleway-Light"): matched without it.
  const n=name.replace(/^[A-Z]{6}\+/,'').replace(/^bide-(?!sans3)/i,'');

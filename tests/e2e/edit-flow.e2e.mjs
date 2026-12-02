@@ -11,7 +11,7 @@ import * as mupdf from 'mupdf';import {PDFDocument} from 'pdf-lib';
 
 const fields=page=>page.locator('button[aria-label^="Edit detected text"]').evaluateAll(b=>b.map(x=>x.getAttribute('aria-label').slice('Edit detected text: '.length)));
 async function editField(page,from,to){
- await page.locator(`button[aria-label^="Edit detected text: ${from}"]`).first().click();
+ await page.locator(`button[aria-label^="Edit detected text: ${from}"]`).first().press('Enter');
  await page.getByLabel('New text').fill(to);await page.getByRole('button',{name:'Apply'}).click();
  await page.getByText("Edited with the image's own letters",{exact:false}).last().waitFor({timeout:60000});
  return Date.now();
@@ -75,7 +75,7 @@ test('native PDF text edits in place by default; unavailable new glyphs require 
   await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles(file);
   const field=page.locator('button[aria-label^="Edit detected text: Closing balance"]').first();await field.waitFor({timeout:60000});
   const state=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');await new Promise(r=>setTimeout(r,1000));const p=await restoreLocal();return {source:p.pages[0].source,sources:p.sources,canvas:p.pages[0].canvas};});
-  const before=await state();await field.click();
+  const before=await state();await field.press('Enter');
   assert.equal(await page.getByLabel('New text').inputValue(),'Closing balance 3 412,85 EUR');
   await page.getByLabel('New text').fill('Closing balance 3 421,85 EUR');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.getByText("Edited in the PDF's own font.",{exact:false}).last().waitFor({timeout:60000});
@@ -84,7 +84,7 @@ test('native PDF text edits in place by default; unavailable new glyphs require 
   assert.deepEqual(inPlace.canvas.objects,before.canvas.objects,'an in-place edit adds no text box or image patch');
   // Helvetica can draw the new digits itself, but cannot draw this character.
   // Refusal leaves the source intact and keeps exactly what was typed.
-  await field.click();const typed='Closing balance 3 421,85 EUR Ω';await page.getByLabel('New text').fill(typed);
+  await field.press('Enter');const typed='Closing balance 3 421,85 EUR Ω';await page.getByLabel('New text').fill(typed);
   await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.locator('.lettering-refusal').getByText(/Ω/).waitFor();assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'said in the edit dialog, not a separate box');
   assert.deepEqual(await state(),inPlace,'the unsupported in-place edit leaves the native PDF and layers untouched');
@@ -94,7 +94,7 @@ test('native PDF text edits in place by default; unavailable new glyphs require 
   await page.locator('.ocr-settings').evaluate(e=>e.setAttribute('open',''));
   await page.getByLabel('Edit image text with').selectOption('font');
   await page.locator('.ocr-settings').evaluate(e=>e.removeAttribute('open'));
-  await field.click();await page.getByLabel('New text').fill(typed);
+  await field.press('Enter');await page.getByLabel('New text').fill(typed);
   await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});
   assert.equal(await page.evaluate(()=>document.activeElement.value),typed,'explicit New font fallback passes along the current dialog value');
@@ -120,7 +120,7 @@ test('unsupported embedded PDF glyphs keep the typed text and font, and block ex
   const page=await browser.newPage({viewport:{width:1400,height:900},acceptDownloads:true}),errors=[],downloads=[];page.on('pageerror',e=>errors.push(e.message));page.on('download',d=>downloads.push(d));
   const layer=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');await new Promise(r=>setTimeout(r,1000));return (await restoreLocal()).pages[0].canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');});
   await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles(file);
-  await page.locator('button[aria-label^="Edit detected text: Embedded sample"]').first().click({timeout:60000});
+  await page.locator('button[aria-label^="Edit detected text: Embedded sample"]').first().press('Enter',{timeout:60000});
   assert.equal(await page.getByLabel('New text').inputValue(),'Embedded sample');
   await page.getByRole('button',{name:'New font text box',exact:true}).click();
   await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});
@@ -184,7 +184,7 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   const field=page.locator('button[aria-label^="Edit detected text: 289,70"]').first();await field.waitFor({timeout:240000});
   const mode=page.getByLabel('Edit image text with');assert.equal(await mode.inputValue(),'letters','original letters is the default');
   const canvasState=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas;});
-  await field.click();let input=page.getByLabel('New text');
+  await field.press('Enter');let input=page.getByLabel('New text');
   // "289,70 €" has no 5, but other amounts of the quote are in the same lettering:
   // the 5 is theirs, and the edit is still made of the page's own pixels.
   await input.fill('289,75 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
@@ -194,7 +194,7 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   assert.ok(borrowed,'the edit is a patch of the page\'s letters');assert.equal((await canvasState()).objects.filter(o=>o.type?.toLowerCase()==='textbox').length,0,'and no font was used');
   await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await field.waitFor({timeout:60000});
   // No line of the quote has a dollar sign: nothing can write "289,70 $".
-  await field.click();input=page.getByLabel('New text');
+  await field.press('Enter');input=page.getByLabel('New text');
   await input.fill('289,70 $');await page.getByRole('button',{name:'Apply',exact:true}).click();
   const refusal=page.locator('.lettering-refusal');await refusal.waitFor({timeout:60000});
   assert.match(await refusal.innerText(),/“\$” does not appear in this line, nor in another line of the page verified to be in the same lettering/);
@@ -262,7 +262,7 @@ test('a line set in a font takes the grey of the original ink, not a lighter one
   await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles(file);
   const field=page.locator('button[aria-label^="Edit detected text: 17 950,24"]').first();await field.waitFor({timeout:240000});
   // The line has no 6, so the edit needs a font, chosen explicitly.
-  await field.click();await page.getByLabel('New text').fill('17 654,24 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await field.press('Enter');await page.getByLabel('New text').fill('17 654,24 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.getByRole('button',{name:'Use a font for this edit'}).click();
   await page.getByText('is drawn in the matched font',{exact:false}).waitFor({timeout:120000});
   // Autosave may be delayed under the full suite: await the resolved saved
@@ -306,9 +306,9 @@ test('a scanned PDF keeps its ink: letters reused at the scan\'s own pixels, a f
   const box=t=>field(t).evaluate(b=>{const z=document.querySelector('.artboard').getBoundingClientRect().width/parseFloat(document.querySelector('.artboard-label span:last-child').textContent);return {x0:parseFloat(b.style.left)/z,y0:parseFloat(b.style.top)/z,x1:(parseFloat(b.style.left)+parseFloat(b.style.width))/z,y1:(parseFloat(b.style.top)+parseFloat(b.style.height))/z};});
   const letters=await box('13,80'),font=await box('9,40');
   // The line's own letters can write 31,80; 6,40 needs a font, chosen explicitly.
-  await field('13,80').click();await page.getByLabel('New text').fill('31,80 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await field('13,80').press('Enter');await page.getByLabel('New text').fill('31,80 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.getByText("Edited with the image's own letters",{exact:false}).last().waitFor({timeout:60000});
-  await field('9,40').click();await page.getByLabel('New text').fill('6,40 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await field('9,40').press('Enter');await page.getByLabel('New text').fill('6,40 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.getByRole('button',{name:'Use a font for this edit'}).click();await page.getByText('Undo restores the original',{exact:false}).last().waitFor({timeout:120000});
   await page.keyboard.press('Escape');await page.mouse.click(640,150);await page.waitForTimeout(800);
   await page.locator('.document-actions .primary').click();
@@ -336,7 +336,7 @@ test('a PDF bundled replacement refuses missing glyphs before changing the sourc
   const field=page.locator('button[aria-label="Edit detected text: Lumina Air"]');await field.waitFor({timeout:120000});
   const original=await saved(p=>!!p.pages[0].source),before={source:original.pages[0].source,sources:original.sources,canvas:original.pages[0].canvas};
   const state=async()=>{const p=await project();return {source:p.pages[0].source,sources:p.sources,canvas:p.pages[0].canvas};};
-  await field.click();await page.getByLabel('New text').fill('Omega Ω');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor();
+  await field.press('Enter');await page.getByLabel('New text').fill('Omega Ω');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor();
   assert.deepEqual(await state(),before,'default refusal leaves the PDF and layers intact');
   await page.getByRole('button',{name:'New font text box',exact:true}).click();
   await page.locator('.lettering-refusal').getByText(/selected Roboto Light font cannot draw/).waitFor({timeout:60000});

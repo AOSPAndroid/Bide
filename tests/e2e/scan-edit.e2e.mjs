@@ -27,7 +27,7 @@ async function editAmount(browser,url,file,from,to){
  await page.goto(url);await page.locator('input[type=file][accept*=".psd"]').setInputFiles(`tests/fixtures/${file}`);
  await page.locator(`button[aria-label*="${from}"]`).first().waitFor({timeout:240000});
  const edited=await lineBox(page,from),reference=await lineBox(page,'3 612,50');
- await page.locator(`button[aria-label*="${from}"]`).first().click();
+ await page.locator(`button[aria-label*="${from}"]`).first().press('Enter');
  await page.getByLabel('New text').fill(to);await page.getByRole('button',{name:'Apply'}).click();
  await page.getByText("Edited with the image's own letters",{exact:false}).waitFor({timeout:60000});
  await page.keyboard.press('Escape');await page.waitForTimeout(1500);
@@ -94,7 +94,7 @@ test('large scanned PDF amounts keep their source sharpness on screen and in a 3
     await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles({name:`invented-large-${size}.pdf`,mimeType:'application/pdf',buffer:fixture.pdf});
     const field=page.getByRole('button',{name:'Edit detected text: 18 404,49 €',exact:true});await field.first().waitFor({timeout:180000});assert.equal(await field.count(),2,'both independently drawn amounts are recognized');assert.match(await field.first().getAttribute('title'),/OCR/);
     await page.waitForFunction(()=>document.querySelector('.text-detection-bar > span')?.textContent.includes('AI OCR'),null,{timeout:120000});
-    await field.first().click();assert.equal(await page.getByLabel('New text').inputValue(),'18 404,49 €');await page.getByLabel('New text').fill('18 440,49 €');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden',timeout:120000});
+    await field.first().press('Enter');assert.equal(await page.getByLabel('New text').inputValue(),'18 404,49 €');await page.getByLabel('New text').fill('18 440,49 €');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden',timeout:120000});
     let saved,patch;const deadline=Date.now()+60000;
     while(Date.now()<deadline){saved=await page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return restoreLocal();});patch=saved?.pages[0].canvas.objects.find(o=>o.editedText==='18 440,49 €');if(patch)break;await new Promise(resolve=>setTimeout(resolve,100));}
     assert.ok(patch,'the actual edited letter patch is persisted');assert.equal(saved.pages[0].canvas.objects.filter(o=>/textbox/i.test(o.type)).length,0,'the edit never substitutes a font');

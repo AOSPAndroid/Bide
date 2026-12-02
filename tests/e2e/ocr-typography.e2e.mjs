@@ -25,7 +25,7 @@ test('AI OCR reads ’, −, – and keeps an unreadable ★ through a letter ed
   // The star has no character: the field holds only what was read.
   assert.deepEqual(fields,['Profitez de l’offre du 10–12 novembre','Avoir client −12,50 € 4,8'],`read ${JSON.stringify(fields)}`);
   // A letter edit of the amount that also drops the € the star's ink was read with.
-  await button(page,'4,8').click();
+  await button(page,'4,8').press('Enter');
   await page.getByLabel('New text').fill('Avoir client −15,20 4,8',{timeout:10000});await page.getByRole('button',{name:'Apply'}).click();
   await page.getByText("Edited with the image's own letters",{exact:false}).waitFor({timeout:60000});
   await page.keyboard.press('Escape');await page.waitForTimeout(1000);

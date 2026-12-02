@@ -34,7 +34,7 @@ async function editAndDownload(browser,url,file,from,to){
  const target=page.locator(`button[aria-label^="Edit detected text: ${from}"]`).first();await target.waitFor({timeout:180000});
  // The edited line's box in page pixels (the page is the picture, one unit per pixel).
  const box=await target.evaluate(b=>{const z=document.querySelector('.artboard').getBoundingClientRect().width/parseFloat(document.querySelector('.artboard-label span:last-child').textContent);return {x0:parseFloat(b.style.left)/z,y0:parseFloat(b.style.top)/z,x1:(parseFloat(b.style.left)+parseFloat(b.style.width))/z,y1:(parseFloat(b.style.top)+parseFloat(b.style.height))/z};});
- await target.click();await page.getByLabel('New text').fill(to);await page.getByRole('button',{name:'Apply'}).click();
+ await target.press('Enter');await page.getByLabel('New text').fill(to);await page.getByRole('button',{name:'Apply'}).click();
  await page.getByText("Edited with the image's own letters",{exact:false}).waitFor({timeout:60000});
  await page.locator('.document-actions .primary').click();
  assert.equal(await page.locator('.modal select').first().inputValue(),'image','the export offers the same kind of file first');

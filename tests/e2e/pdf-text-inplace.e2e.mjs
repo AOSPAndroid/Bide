@@ -203,24 +203,17 @@ test('c) an amount in a Chromium-printed invoice is rewritten in its own subset'
  }finally{await page.close();}
 });
 
-test('d) a character the subset lacks keeps the PDF and typed input until New font is explicitly chosen',{timeout:300000},async()=>{
+test('d) a character the subset lacks, in a family the app has: the line is set again in that family, without asking',{timeout:300000},async()=>{
  const original=await invoice(),{page,errors}=await open('invoice.pdf',original);
  try{
-  await field(page,'EUR 785.65').waitFor({timeout:120000});const before=await state(page);
+  await field(page,'EUR 785.65').waitFor({timeout:120000});
   const typed=await typeLine(page,field(page,'EUR 785.65'),t=>t.replace('EUR 785.65','EUR 785.65 Ω'));
-  await page.locator('.lettering-refusal').getByText(/Ω/).waitFor();assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'said in the edit dialog, not a separate box');
-  assert.deepEqual(await state(page),before,'the unsupported default edit changes neither PDF source nor canvas');
-  assert.equal(await page.getByLabel('New text').inputValue(),typed,'the refused dialog keeps the typed value');
-  // Compare the retained native source as well as its state, then opt in
-  // directly from the still-open dialog without discarding the typed value.
-  const kept=await state(page),r=compare(Buffer.from(kept.sources[kept.source],'base64'),original,union(find(original,'EUR 785.65')));report('d-refused',r);
-  assert.equal(r.pixels,0,'a refused edit preserves the exact original PDF pixels');
-  await page.getByRole('button',{name:'New font text box',exact:true}).click();
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});
-  assert.equal(await page.evaluate(()=>document.activeElement.value),typed,'explicit fallback retains the exact current typed value');
-  await page.keyboard.press('Escape');const after=await state(page),layer=after.canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
-  assert.equal(layer?.text,typed);assert.equal(layer?.fontFamily,'Liberation Sans','the explicitly permitted replacement uses the matching family');
-  assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','per-field font consent does not change the global default');
+  await page.locator('.toast').filter({hasText:/held only some letters of Liberation Sans/}).waitFor({timeout:60000});
+  assert.equal(await page.getByRole('dialog',{name:'Edit PDF text'}).count(),0,'no dialog: the family is the PDF\'s own');
+  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
+  const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
+  assert.equal(layer?.text,typed);assert.equal(layer?.fontFamily,'Liberation Sans','the PDF font\'s own family');
+  assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','the global default is unchanged');
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
@@ -274,14 +267,13 @@ test('h) a Courier line whose subset lacks a letter: said in the dialog; New fon
  }finally{await page.close();}
 });
 
-test('i) a light Roboto line set with New font uses Roboto Light on the original baseline: identical to the regenerated receipt',{timeout:300000},async()=>{
+test('i) a light Roboto line whose subset lacks a letter is set in Roboto Light on the original baseline: identical to the regenerated receipt',{timeout:300000},async()=>{
  const original=await receipt(),reference=await receipt({merchant:'Borealis Air'}),{page,errors}=await open('receipt.pdf',original);
  try{
   await field(page,'Lumina Air').waitFor({timeout:120000});
   await typeLine(page,page.locator('button[aria-label="Edit detected text: Lumina Air"]'),()=>'Borealis Air');
-  // The light subset holds only L, u, m, i, n, a, A and r.
-  await page.locator('.lettering-refusal').getByText(/no “B”/).waitFor({timeout:60000});
-  await page.getByRole('button',{name:'New font text box',exact:true}).click();
+  // The light subset holds only L, u, m, i, n, a, A and r: the app's own
+  // Roboto Light takes the line, without asking.
   await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
   const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
   assert.equal(layer.fontFamily,'Roboto Light','its own family and weight (it was Liberation Sans Regular)');assert.equal(layer.fontWeight,'normal');

@@ -121,7 +121,7 @@ test('editing image text reuses the original letters; find & replace fixes every
   assert.deepEqual(await page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas;}),beforeBulk,'refused bulk conversion leaves the original canvas unchanged');
   await page.getByRole('button',{name:'Got it',exact:true}).click();
   // Click a line: edit in the dialog; the result is a pixel patch, not font text.
-  await page.locator('.detected-text-overlay button[aria-label*="Nom du client"]').click();
+  await page.locator('.detected-text-overlay button[aria-label*="Nom du client"]').press('Enter');
   const input=page.getByLabel('New text');await input.fill((await input.inputValue()).replace('Jeaan','Jean'));await page.getByRole('button',{name:'Apply',exact:true}).click();
   // (A letter edit first matches the line's face to place its letters: about two seconds.)
   await page.getByText("Edited with the image's own letters",{exact:false}).last().waitFor({timeout:60000});
@@ -135,7 +135,7 @@ test('editing image text reuses the original letters; find & replace fixes every
   assert.ok(saved.some(l=>/^Edited text: Titulaire: Jean MARTIN/.test(l.name)),'find & replace patch');
   // Missing letters must not silently replace the original face with a font.
   const original=await page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas;});
-  await page.locator('.detected-text-overlay button[aria-label*="Repas"]').click();
+  await page.locator('.detected-text-overlay button[aria-label*="Repas"]').press('Enter');
   const requested='Repas: Les repas ne sont pas compris (zzz).',repas=page.getByLabel('New text');await repas.fill(requested);await page.getByRole('button',{name:'Apply',exact:true}).click();
   // The refusal stays in the edit dialog and names what the line lacks.
   const refusal=page.locator('.lettering-refusal');await refusal.waitFor({timeout:60000});
