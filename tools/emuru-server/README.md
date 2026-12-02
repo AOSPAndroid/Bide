@@ -1,0 +1,53 @@
+# Emuru server (optional "AI letters")
+
+Redraws a line of a document in that line's own lettering with
+[Emuru](https://huggingface.co/blowing-up-groundhogs/emuru) (MIT, CVPR 2025).
+It is used only for edits Bide cannot make from the page itself, and only after
+the user agrees that the line is uploaded. Everything else in Bide stays in the
+browser.
+
+## Setup (Windows, PowerShell; Linux/macOS are the same with `source .venv/bin/activate`)
+
+```
+cd tools\emuru-server
+py -3.11 -m venv .venv
+.venv\Scripts\activate
+# NVIDIA graphics card (check with: nvidia-smi):
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# no NVIDIA card:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
+
+The first run downloads the model (2.8 GB) to the Hugging Face cache.
+
+## 1. Check quality and speed
+
+```
+python try_emuru.py
+```
+
+It prints the time per line and writes `emuru-check.png`. Each group of three
+rows shows an invented style line, Emuru's redraw of new text, and the real font.
+On a 4-core CPU a line takes 25-55 s. On an NVIDIA GPU, expect about 1-3 s.
+
+## 2. Run the service
+
+```
+python server.py                       # this machine only, port 8765
+```
+
+To let other machines reach it, set a token first:
+
+```
+$env:BIDE_AI_TOKEN = "<long random value>"
+python server.py --host 0.0.0.0 --origin https://<bide's address>
+```
+
+`GET /` answers `{"ok": true}`. `POST /redraw` takes
+`{"style": "<PNG base64>", "style_text": "...", "text": "..."}` and returns a
+PNG 64 px high. Nothing is logged or written to disk.
+
+Known limits: the € sign is not drawn (it is outside the model's training
+characters), and on some fonts it slides into italic halfway through a line.
+Bide will read each result back and drop lines that do not say the requested text.
