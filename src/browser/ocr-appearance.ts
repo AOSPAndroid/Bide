@@ -307,7 +307,7 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
  // index (web-fonts.ts), which are downloaded and compared on the pixels.
  if(weights&&autoFont&&WEB_FONTS&&best.score<.97){
   for(const family of await webCandidates(samples,true,f=>likeItsLines(raster,region,regions,f))){
-   const other=await matchOcrAppearance(raster,region,regions,family,{autoFont:false,matchBlur,makeText,onFit,weights:false,alike,beat:best.score});
+   const other=await matchOcrAppearance(raster,region,regions,family,{autoFont:false,matchBlur,makeText,onFit,weights:false,alike,...best.softness?{}:{beat:best.score}});
    if(other&&other.score>best.score+.03){best=other;if(!webWinners.includes(family))webWinners.unshift(family);wonOn(family,region);}
   }
  }
@@ -581,14 +581,14 @@ function groupFace(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion
   // best must be among those tried, or the group's pick fits it far worse).
   const faces=textFaces(),ranked=[...(await rankOcrFonts(samples.map(s=>s.font),faces)).slice(0,3),...(await Promise.all(samples.map(s=>rankOcrFonts([s.font],faces)))).flatMap(r=>r.slice(0,2))].map(r=>r.family);
   const families=[...new Set([...ranked,...WEB_FONTS?await webCandidates(samples,false):[]])];
-  // A family far behind the best so far on a line is dropped there (its
-  // crisp fit is enough to tell), and on the lines after it.
+  // A family far behind the best so far on a line is not tried on the lines
+  // after it (twelve families on three long lines took a minute).
   let best:{family:string;score:number}|undefined;const top=members.map(()=>-Infinity);
   for(const family of families){
    let sum=0,out=false;
    for(const [i,m] of members.entries()){
-    const score=out?undefined:(await matchOcrAppearance(raster,m,regions,family,{autoFont:false,matchBlur,makeText,weights:false,own:true,floor:0,...top[i]>-Infinity?{beat:top[i]}:{}}))?.score;
-    if(score===undefined){out=true;continue;}sum+=score;if(score>top[i])top[i]=score;
+    const score=(await matchOcrAppearance(raster,m,regions,family,{autoFont:false,matchBlur,makeText,weights:false,own:true,floor:0}))?.score??0;
+    if(score<top[i]-.15){out=true;break;}sum+=score;if(score>top[i])top[i]=score;
    }
    if(!out&&(!best||sum/members.length>best.score))best={family,score:sum/members.length};
   }
