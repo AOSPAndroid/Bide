@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {Doubt} from './spelling';
 import {applySuggestion} from './spelling';
 import {doubtfulLetters} from './ocr-regions';
@@ -11,8 +11,8 @@ import type {TextRegion} from './text-regions';
 // as a text layer instead.
 // `refusal`: why the last Apply could not keep the original letters; `useFont`
 // then offers this one line in a font, as an explicit choice.
-export function EditTextDialog({region,pending=false,close,apply,asTextbox,refusal,useFont}:{region:TextRegion;pending?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void}){
- const [value,setValue]=useState(region.text),doubts=useDoubts(value,value===region.text?doubtfulLetters(region):[]),pdf=region.kind==='pdf';
+export function EditTextDialog({region,initial,pending=false,close,apply,asTextbox,refusal,useFont}:{region:TextRegion;initial?:string;pending?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void}){
+ const [value,setValue]=useState(initial??region.text),doubts=useDoubts(value,value===region.text?doubtfulLetters(region):[]),pdf=region.kind==='pdf';
  return <ModalShell title={pdf?'Edit PDF text':'Edit image text'} close={close}>
   <p className="muted">{pdf?'Written in the PDF\'s own font.':"Made from this page's own letters, so it matches the original."} If that is not possible, nothing changes and you can choose a font instead.</p>
   <label className="stacked-label">Text<input aria-label="New text" value={value} onChange={e=>setValue(e.target.value)} onKeyDown={e=>{if(!pending&&e.key==='Enter'&&value!==region.text)apply(value);}}/></label>
@@ -67,4 +67,18 @@ export function ProofreadDialog({regions,close,apply,edit}:{regions:TextRegion[]
   {items===null?<p className="muted" aria-live="polite">Checking {ocr.length} lines…</p>:items.length?<div className="proofread-list">{items.map(({region,doubts})=><div key={region.id} className="proofread-line"><span className="line-text">{region.text}</span>{flagged.includes(region)&&<p className="proofread-reason">{region.doubt}{edit&&<button className="secondary small" onClick={()=>edit(region)}>Edit</button>}</p>}<DoubtList doubts={doubts} onPick={(d,s)=>{void Promise.resolve(apply(region,applySuggestion(region.text,d,s))).then(success=>{if(success!==false)setItems(list=>list&&list.filter(i=>i.region!==region));});}}/></div>)}</div>:<p className="muted" aria-live="polite">Nothing to check: every word is in the dictionary.</p>}
   <div className="dialog-actions"><button className="secondary" onClick={close}>Close</button></div>
  </ModalShell>;
+}
+
+// A line edited where it stands: a field over the line, in its size and
+// colour, with the caret where it was clicked. Enter (or a click elsewhere)
+// applies the text as the dialog would; Escape leaves the line as it was.
+export function InlineTextEdit({region,zoom,family,caret,pending,apply,cancel}:{region:TextRegion;zoom:number;family:string;caret:number;pending:boolean;apply:(text:string)=>void;cancel:()=>void}){
+ const [value,setValue]=useState(region.text),input=useRef<HTMLInputElement>(null),done=useRef(false);
+ useEffect(()=>{const el=input.current;if(!el)return;el.focus();el.setSelectionRange(caret,caret);},[]);
+ const finish=(apply_:boolean)=>{if(done.current)return;done.current=true;if(apply_&&value.trim()&&value!==region.text)apply(value);else cancel();};
+ const size=region.size*zoom;
+ return <input ref={input} className="inline-text-edit" aria-label="Edit this line" value={value} disabled={pending} spellCheck={false}
+  style={{left:region.left*zoom-2,top:region.top*zoom-(size*1.3-region.height*zoom)/2,width:Math.max(region.width*zoom+size*4,size*6),height:size*1.3,fontSize:size,fontFamily:`"${family}", sans-serif`,fontWeight:region.bold?700:400,fontStyle:region.italic?'italic':'normal',color:region.color,background:region.background||'#ffffff'}}
+  onChange={e=>setValue(e.target.value)} onBlur={()=>finish(true)}
+  onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();finish(true);}else if(e.key==='Escape'){e.preventDefault();finish(false);}}}/>;
 }
