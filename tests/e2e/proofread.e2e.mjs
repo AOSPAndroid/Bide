@@ -19,7 +19,7 @@ test('Proofread retains unsupported corrections and fixes words using the same l
   await page.locator('button[aria-label^="Edit detected text: Our rnodern"]').waitFor({timeout:240000});
 
   // The edit dialog checks spelling too.
-  await page.locator('button[aria-label^="Edit detected text: Our rnodern"]').click();
+  await page.locator('button[aria-label^="Edit detected text: Our rnodern"]').press('Enter');
   await page.getByRole('button',{name:'Use modern'}).waitFor({timeout:60000});
   await page.getByRole('button',{name:'Use modern'}).click();
   assert.equal(await page.getByLabel('New text').inputValue(),'Our modern office');

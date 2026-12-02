@@ -236,7 +236,7 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   await page.keyboard.press('Escape');await page.mouse.click(640,150);await page.waitForTimeout(800);
   // Another field still refuses a missing letter instead of inheriting that font consent.
   const beforeLater=await canvasState(),next='1 947,80 $';
-  await page.locator('button[aria-label^="Edit detected text: 1 947,80"]').first().click({timeout:60000});
+  await page.locator('button[aria-label^="Edit detected text: 1 947,80"]').first().press('Enter',{timeout:60000});
   await page.getByLabel('New text').fill(next);await page.getByRole('button',{name:'Apply',exact:true}).click();
   await refusal.waitFor({timeout:60000});assert.match(await refusal.innerText(),/“\$” does not appear in this line/);
   assert.equal(await page.getByLabel('New text').inputValue(),next,'the next refused edit also retains current input');

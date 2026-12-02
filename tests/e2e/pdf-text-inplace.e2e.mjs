@@ -314,3 +314,21 @@ test('j) equal-width letters in a proportional font do not establish unseen pair
   }finally{await page.close();}
  }
 });
+
+test('k) a standard Helvetica line whose producer kerned "Fo" still refuses a new letter pair',{timeout:300000},async()=>{
+ // Helvetica's own metrics kern "Fo" by 30/1000. pdfkit applies them, so the page
+ // shows a kerning producer: "av", never set on the page, cannot be given zero
+ // kerning. (A producer that left "Fo" unadjusted would have its new pairs set unkerned:
+ // the form-blanks test types "avant lundi" into a pdf-lib Helvetica line.)
+ const original=await new Promise(resolve=>{
+  const doc=new PDFKit({size:[300,160],margin:30}),chunks=[];doc.on('data',c=>chunks.push(c));doc.on('end',()=>resolve(Buffer.concat(chunks)));
+  doc.font('Helvetica').fontSize(24).text('Fonds',40,60,{lineBreak:false});doc.end();
+ });
+ const {page,errors}=await open('kerned.pdf',original);
+ try{
+  await field(page,'Fonds').waitFor({timeout:120000});const before=await state(page);
+  await typeLine(page,field(page,'Fonds'),()=>'Fonds av');
+  await page.locator('.lettering-refusal').getByText(/original spacing.*av/).waitFor({timeout:60000});
+  assert.deepEqual(await state(page),before,'nothing changed');assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
