@@ -108,15 +108,54 @@ function aiOcrLabel(regions:TextRegion[]){
  const scripts=[...new Set(regions.map(r=>r.script).filter((s):s is OcrScript=>!!s))];
  return scripts.length?`AI OCR (${scripts.map(s=>scriptLabels[s]).join(' + ')})`:'AI OCR (Latin languages)';
 }
+// The page's own text painted out with the colour around each line.
+function paintOut(raster:HTMLCanvasElement,regions:TextRegion[],sx:number,sy:number){
+ const ctx=raster.getContext('2d',{willReadFrequently:true})!;
+ for(const r of regions){
+  const pad=Math.max(2,r.height*sy*.15),x=Math.floor(r.left*sx-pad),y=Math.floor(r.top*sy-pad),w=Math.ceil(r.width*sx+pad*2),h=Math.ceil(r.height*sy+pad*2);
+  const at=ctx.getImageData(Math.max(0,Math.min(raster.width-1,x-1)),Math.max(0,Math.min(raster.height-1,y+(h>>1))),1,1).data;
+  ctx.fillStyle=r.background||`rgb(${at[0]},${at[1]},${at[2]})`;ctx.fillRect(x,y,w,h);
+ }
+}
+// Whether what is left on the page looks like lines of letters: many small
+// marks of a letter's size (rules, frames and a logo are few, or long).
+// Counted on the page about 1000 px high, where 10 pt letters are 6-9 px.
+function drawnLettersLeft(raster:HTMLCanvasElement){
+ const k=Math.min(1,1000/raster.height),w=Math.max(1,Math.round(raster.width*k)),h=Math.max(1,Math.round(raster.height*k)),small=document.createElement('canvas');small.width=w;small.height=h;
+ const ctx=small.getContext('2d',{willReadFrequently:true})!;ctx.imageSmoothingQuality='high';ctx.drawImage(raster,0,0,w,h);
+ const d=ctx.getImageData(0,0,w,h).data,lum=new Uint8Array(w*h),hist=new Uint32Array(256);
+ for(let i=0;i<w*h;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;lum[i]=v;hist[v]++;}
+ let paper=0;for(let v=1;v<256;v++)if(hist[v]>hist[paper])paper=v;
+ const ink=new Uint8Array(w*h);for(let i=0;i<w*h;i++)ink[i]=Math.abs(lum[i]-paper)>48?1:0;
+ let letters=0;const stack:number[]=[];
+ for(let i=0;i<w*h;i++){
+  if(ink[i]!==1)continue;let x0=w,x1=0,y0=h,y1=0,n=0;stack.push(i);ink[i]=2;
+  while(stack.length){const j=stack.pop()!,x=j%w,y=(j/w)|0;n++;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;const q=ny*w+nx;if(ink[q]===1){ink[q]=2;stack.push(q);}}}
+  const bw=x1-x0+1,bh=y1-y0+1;if(bh>=4&&bh<=40&&bw>=2&&bw<=60&&n>=6)letters++;
+ }
+ return letters>=24;
+}
 let scannedDocument='';
 export async function scanPageText(p:Page,c:Canvas,{signal,grouping,thorough,languages,engine='tesseract',aiSharpen=false,script='auto',accurate=false,onStatus,onRegions}:{signal:AbortSignal;grouping:OcrGrouping;thorough:boolean;languages:string[];engine?:'tesseract'|'paddle';aiSharpen?:boolean;script?:OcrScript|'auto';accurate?:boolean;onStatus:(status:string)=>void;onRegions?:(regions:TextRegion[])=>void}):Promise<{regions:TextRegion[];all?:TextRegion[];status:string;suggestedFont?:string}>{
  // Another document: the faces matched on the last one no longer apply.
  {const key=p.source??p.id;if(key!==scannedDocument){scannedDocument=key;try{(await import('./browser/ocr-appearance')).forgetPageFaces();}catch{}}}
  onStatus('Detecting text…');
- let ocrLayer=false;
- if(p.source){const detected=await detectPdfText(p.source,p.index);signal.throwIfAborted();ocrLayer=!!detected.ocrLayer;if(detected.regions.length)return {regions:detected.regions,status:`${detected.regions.length} editable text regions${detected.skipped?' · rotated text kept unchanged':''}`};}
- onStatus(ocrLayer?'Scanned page: reading the image (its own text layer is invisible)…':'Recognizing image text locally…');
- let raster=await ocrRaster(p,c);signal.throwIfAborted();
+ let ocrLayer=false,pdfText:TextRegion[]=[],pdfStatus='',raster:HTMLCanvasElement|undefined;
+ if(p.source){
+  const detected=await detectPdfText(p.source,p.index);signal.throwIfAborted();ocrLayer=!!detected.ocrLayer;
+  if(detected.regions.length){
+   // A page can hold its text twice over: some lines as text, the rest drawn
+   // as shapes or inside a picture (Word exports a font it may not embed as
+   // outlines: a 14-page brochure came out with its page numbers as its only
+   // text). Those letters are read from the page with its own text painted out.
+   pdfText=detected.regions;pdfStatus=`${pdfText.length} editable text regions${detected.skipped?' · rotated text kept unchanged':''}`;
+   raster=await ocrRaster(p,c);signal.throwIfAborted();paintOut(raster,pdfText,raster.width/p.width,raster.height/p.height);
+   if(!drawnLettersLeft(raster))return {regions:pdfText,status:pdfStatus};
+  }
+ }
+ onStatus(pdfText.length?'Reading the letters drawn on this page (not stored as text)…':ocrLayer?'Scanned page: reading the image (its own text layer is invisible)…':'Recognizing image text locally…');
+ raster??=await ocrRaster(p,c);signal.throwIfAborted();
  // AI sharpening (Real-ESRGAN, 2x) only pays off for small or soft text; it is
  // skipped for large rasters, where it would take minutes on a CPU.
  if(aiSharpen&&raster.width*raster.height<=2.5e6){
@@ -128,6 +167,11 @@ export async function scanPageText(p:Page,c:Canvas,{signal,grouping,thorough,lan
  try{detected=await (await import('./browser/ocr-redraw')).redrawCheck(raster,detected);}catch{}signal.throwIfAborted();
  const layers=c.getObjects().map(o=>({recognizedKey:(o as Tagged).recognizedKey,bounds:o.getBoundingRect()}));
  const all=scaleRegions(detected,p.width/raster.width,p.height/raster.height),regions=markDoubts(unconvertedRegions(all,layers),{ai:engine==='paddle'});
+ if(pdfText.length){
+  if(!regions.length)return {regions:pdfText,status:pdfStatus};
+  onRegions?.([...pdfText,...regions]);let font:string|undefined;try{font=await suggestFont(raster,detected);}catch{}signal.throwIfAborted();
+  return {regions:[...pdfText,...regions],all,suggestedFont:font,status:`${pdfStatus} · ${regions.length} more read from drawn letters`+(font?` · closest font: ${font}`:'')};
+ }
  let suggestedFont:string|undefined;
  // The fields can be tapped while the font is matched (1.5 to 3 s).
  if(regions.length){onRegions?.(regions);onStatus(`${regions.length} OCR regions · matching the font…`);try{suggestedFont=await suggestFont(raster,detected);}catch{}signal.throwIfAborted();}
