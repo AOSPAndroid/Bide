@@ -32,9 +32,9 @@ def precision():
     return contextlib.nullcontext()
 
 
-def redraw(model, style: Image.Image, style_text: str, text: str) -> Image.Image:
-    """`style` is one line of the document, `style_text` what it says; returns `text` drawn like it, 64 px high."""
-    style = style.convert('RGB')
+def redraw(model, style: Image.Image, style_text: str, text: str):
+    """`style` is one line of the document, `style_text` what it says; returns `text` drawn like it, 64 px high (None: nothing drawn)."""
+    style = inked_part(style.convert('RGB'))
     style = style.resize((max(1, style.width * 64 // style.height), 64), Image.BILINEAR)
     x = F.normalize(F.to_tensor(style), [0.5], [0.5]).to(DEVICE)[None]
     # Emuru's own generate() makes the picture through numpy, which has no bf16:
@@ -42,7 +42,23 @@ def redraw(model, style: Image.Image, style_text: str, text: str) -> Image.Image
     with torch.no_grad(), precision():
         imgs, _, ends = model._generate(texts=[style_text + ' ' + text], imgs=x, max_new_tokens=8 + 4 * len(text))
     out = ((imgs.float() + 1) / 2)[0, ..., x.size(-1):int(ends.item())].clamp(0, 1).cpu()
+    if out.size(-1) < 2:
+        return None  # the model stopped before drawing anything
     return trim(F.to_pil_image(out))
+
+
+def inked_part(im: Image.Image) -> Image.Image:
+    """The style line without the blank paper on its left and right (a quarter of its
+    height kept as margin): after a long blank stretch the model takes the line as
+    finished and draws nothing."""
+    g = im.convert('L')
+    w, h = g.size
+    px = g.load()
+    cols = [x for x in range(w) if min(px[x, y] for y in range(h)) < 160]
+    if not cols:
+        return im
+    m = h // 4
+    return im.crop((max(0, cols[0] - m), 0, min(w, cols[-1] + 1 + m), h))
 
 
 def trim(im: Image.Image) -> Image.Image:

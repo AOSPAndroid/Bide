@@ -71,10 +71,16 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self.fail(400, 'expected {style, style_text, text}')
         t = time.time()
-        with lock:  # one line at a time on the GPU
-            out = redraw(model, style, style_text, text)
-        buf = io.BytesIO()
-        out.save(buf, 'PNG')
+        try:
+            with lock:  # one line at a time on the GPU
+                out = redraw(model, style, style_text, text)
+            if out is None or out.width < 2:
+                return self.fail(422, 'nothing drawn')
+            buf = io.BytesIO()
+            out.save(buf, 'PNG')
+        except Exception as e:  # always an answer, never a dropped connection
+            print(f'redraw failed: {type(e).__name__}', flush=True)
+            return self.fail(500, 'the model failed on this line')
         self.head(200, 'image/png')
         self.wfile.write(buf.getvalue())
         print(f'redrew a line in {time.time() - t:.1f} s', flush=True)

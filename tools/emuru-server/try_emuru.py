@@ -46,7 +46,7 @@ for name in FONTS:
         out = redraw(model, style, STYLE, text)
         times.append(time.time() - t)
         print(f'{name} "{text}": {times[-1]:.1f} s', flush=True)
-        rows += [style, out.convert('RGB'), line(text, f)]
+        rows += [style, (out or Image.new('RGB', (8, 64), 'red')).convert('RGB'), line(text, f)]
 out_name = 'emuru-check-short.png' if SHORT else 'emuru-check.png'
 grid = Image.new('RGB', (max(r.width for r in rows), sum(r.height + 6 for r in rows)), '#ddd')
 y = 0

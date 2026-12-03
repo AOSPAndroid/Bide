@@ -48,6 +48,8 @@ const rgb=(hex:string|undefined,fallback:[number,number,number]):[number,number,
 export async function aiDrawnWord(server:AiLettersServer,style:HTMLCanvasElement,region:TextRegion,text:string,{signal}:{signal?:AbortSignal}={}):Promise<{raster:HTMLCanvasElement;regions:TextRegion[]}|undefined>{
  const png=style.toDataURL('image/png').split(',')[1];
  const res=await fetch(server.url.replace(/\/+$/,'')+'/redraw',{method:'POST',signal,headers:{'Content-Type':'application/json',...server.token?{Authorization:'Bearer '+server.token}:{}},body:JSON.stringify({style:png,style_text:region.text,text})});
+ // 422: the model drew nothing for this line (not a fault of the server).
+ if(res.status===422)return undefined;
  if(!res.ok)throw new Error(`The AI letters server answered ${res.status}.`);
  const img=await createImageBitmap(await res.blob());
  // The model works on lines 64 pixels high: back to the line's own height, with a margin of paper around it.
