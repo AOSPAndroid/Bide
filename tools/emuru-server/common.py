@@ -9,10 +9,10 @@ from torchvision.transforms import functional as F
 from transformers import AutoModel
 
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
-# Full precision by default. Measured on an RTX A1000: fp16 (autocast) turns Georgia
-# and Verdana into garbage after a few letters; full precision does not. bf16 keeps
-# fp32's range and may hold up: try EMURU_PRECISION=bf16 and compare emuru-check.png.
-PRECISION = os.environ.get('EMURU_PRECISION', 'fp32') if DEVICE == 'cuda' else 'fp32'
+# bf16 by default on a GPU. Measured on an RTX A1000 on 30 short redraws: bf16
+# gave the same letters as fp32 at half the time (1.1 s against 2.3 s); fp16 turned
+# Georgia and Verdana into garbage. EMURU_PRECISION=fp32 (or fp16) overrides.
+PRECISION = os.environ.get('EMURU_PRECISION', 'bf16') if DEVICE == 'cuda' else 'fp32'
 
 
 def load():
@@ -36,6 +36,33 @@ def redraw(model, style: Image.Image, style_text: str, text: str) -> Image.Image
     """`style` is one line of the document, `style_text` what it says; returns `text` drawn like it, 64 px high."""
     style = style.convert('RGB')
     style = style.resize((max(1, style.width * 64 // style.height), 64), Image.BILINEAR)
-    x = F.normalize(F.to_tensor(style), [0.5], [0.5]).to(DEVICE)
+    x = F.normalize(F.to_tensor(style), [0.5], [0.5]).to(DEVICE)[None]
+    # Emuru's own generate() makes the picture through numpy, which has no bf16:
+    # the same steps here, back in fp32 before the conversion.
     with torch.no_grad(), precision():
-        return model.generate(style_text=style_text, gen_text=text, style_img=x, max_new_tokens=8 + 4 * len(text))
+        imgs, _, ends = model._generate(texts=[style_text + ' ' + text], imgs=x, max_new_tokens=8 + 4 * len(text))
+    out = ((imgs.float() + 1) / 2)[0, ..., x.size(-1):int(ends.item())].clamp(0, 1).cpu()
+    return trim(F.to_pil_image(out))
+
+
+def trim(im: Image.Image) -> Image.Image:
+    """Drop a pale mark the model leaves after the word: a separate blob, more than
+    a letter's width after the last letter, much fainter than the letters."""
+    g = im.convert('L')
+    w, h = g.size
+    px = g.load()
+    dark = [max(255 - px[x, y] for y in range(h)) for x in range(w)]
+    peak = max(dark, default=0)
+    if peak < 64:
+        return im
+    inked = [x for x in range(w) if dark[x] > peak * .15]
+    # Columns of ink, split where a gap is wider than half the line's height.
+    groups, start = [], inked[0]
+    for a, b in zip(inked, inked[1:]):
+        if b - a > h // 2:
+            groups.append((start, a))
+            start = b
+    groups.append((start, inked[-1]))
+    while len(groups) > 1 and max(dark[groups[-1][0]:groups[-1][1] + 1]) < peak * .5:
+        groups.pop()
+    return im.crop((0, 0, min(w, groups[-1][1] + 1 + h // 8), h))

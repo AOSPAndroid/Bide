@@ -29,8 +29,9 @@ python try_emuru.py
 
 It prints the time per line and writes `emuru-check.png`. Each group of three
 rows shows an invented style line, Emuru's redraw of new text, and the real font.
-On a 4-core CPU a line takes 25-55 s; on an RTX A1000, 12 s in full precision
-(the default) and 4 s with EMURU_PRECISION=fp16, which garbles some fonts.
+On a 4-core CPU a whole line takes 25-55 s. On an RTX A1000 a word or amount
+takes about 1 s in bf16 (the GPU default; EMURU_PRECISION=fp32 is twice as slow
+with the same letters, fp16 garbles some fonts).
 `python try_emuru.py --short` redraws only words and amounts, as Bide would.
 
 ## 2. Run the service
