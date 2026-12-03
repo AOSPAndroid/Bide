@@ -40,6 +40,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', kind)
         self.send_header('Access-Control-Allow-Origin', args.origin)
         self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+        # Chrome lets a public page (Bide's site) call a server on this machine only when it says so.
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
 

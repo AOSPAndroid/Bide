@@ -54,3 +54,12 @@ PNG 64 px high. Nothing is logged or written to disk.
 Known limits: the € sign is not drawn (it is outside the model's training
 characters), and on some fonts it slides into italic halfway through a line.
 Bide will read each result back and drop lines that do not say the requested text.
+
+## In Bide
+
+OCR settings → **AI letters server**: the address (e.g. `http://localhost:8765`
+when Bide runs on this machine) and the token, if one is set. When a scanned
+line lacks a letter that no line of the page can lend, the refusal then offers
+**Redraw with AI**, naming the server. Only after that click is the line's
+image and its text sent, with the word that holds the missing letters. Bide
+reads the drawing again, and uses its letters only if it reads as asked.

@@ -5,6 +5,7 @@ import type {ReplacementBackground} from './detected-text';
 import type {TextRegion} from './text-regions';
 import {useEffect,useRef,useState} from 'react';
 import {bundledOcrLanguages,defaultOcrLanguages,languageLabel,type OcrLanguage} from './ocr-languages';
+import {aiLettersServer,setAiLettersServer,serverHost} from './ai-letters';
 
 export type OcrSettings={font:string;style:string;grouping:OcrGrouping;background:ReplacementBackground;color:string;padding:number;thorough:boolean;languages:string[];matchBlur:boolean;engine:'tesseract'|'paddle';aiSharpen:boolean;script:OcrScript|'auto';accurate:boolean;editMode:'letters'|'font'};
 export const defaultOcrSettings:OcrSettings={font:'Liberation Sans',style:'auto',grouping:'smart',background:'sampled',color:'#ffffff',padding:-1,thorough:false,languages:defaultOcrLanguages,matchBlur:true,engine:'paddle',aiSharpen:false,script:'auto',accurate:false,editMode:'letters'};
@@ -45,6 +46,7 @@ export default function TextDetectionBar({yourFonts=[],onAddFont,ai,status,regio
    <label title="Original lettering keeps the scan pixels or exact embedded PDF font. New font explicitly allows a replacement typeface.">Edit with<select aria-label="Edit image text with" value={settings.editMode} onChange={e=>onChange({editMode:e.target.value as OcrSettings['editMode']})}>
     <option value="letters">{ocr?'Original letters':'Original PDF font'}</option><option value="font">New font</option>
    </select></label>
+  {ocr&&<AiLettersSetting/>}
   <label title="Smart splits large gaps such as avatar initials beside a message. Words lets you edit each word separately.">OCR selection<select aria-label="OCR selection grouping" value={settings.grouping} onChange={e=>onChange({grouping:e.target.value as OcrGrouping})}>
    <option value="smart">Smart groups</option><option value="words">Individual words</option><option value="lines">Whole lines</option>
   </select></label>
@@ -68,4 +70,15 @@ export default function TextDetectionBar({yourFonts=[],onAddFont,ai,status,regio
   </div></details>
   <button disabled={scanning} onClick={onRescan}>Rescan</button>
  </div>;
+}
+
+// The optional AI letters server (tools/emuru-server). Empty: off. Set: a refused
+// edit offers "Redraw with AI", which names the server before the line is uploaded.
+function AiLettersSetting(){
+ const saved=aiLettersServer(),[url,setUrl]=useState(saved?.url??''),[token,setToken]=useState(saved?.token??'');
+ const save=(u:string,t:string)=>{const v=u.trim();setAiLettersServer(/^https?:\/\/\S+$/.test(v)?{url:v,...t.trim()?{token:t.trim()}:{}}:undefined);};
+ return <details className="ai-letters-setting"><summary title="Optional. When a scanned line lacks a letter, it can be redrawn in the same lettering by an AI model on a server, after you agree to upload that line.">AI letters server{saved?`: ${serverHost(saved)}`:' (off)'}</summary>
+  <label>Address<input aria-label="AI letters server address" placeholder="https://… (empty: off)" value={url} onChange={e=>setUrl(e.target.value)} onBlur={()=>save(url,token)}/></label>
+  <label>Token<input aria-label="AI letters server token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} onBlur={()=>save(url,token)}/></label>
+ </details>;
 }

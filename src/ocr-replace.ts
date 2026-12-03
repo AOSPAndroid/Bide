@@ -5,7 +5,7 @@ import type {Textbox} from './text-appearance';
 import type {Page} from './model';
 import type {TextRegion} from './text-regions';
 import type {OcrSettings} from './TextDetectionBar';
-import {detectedTextbox,matchedDetectedTextbox,coverOcrText,pageInkLevel,glyphEditPatch,fitOneLine,rightAligned,spacedText,type LetterSource,type LetterFace,letterEditBlocker} from './detected-text';
+import {detectedTextbox,matchedDetectedTextbox,coverOcrText,pageInkLevel,glyphEditPatch,fitOneLine,rightAligned,spacedText,type LetterSource,type LetterFace,type AiLetters,letterEditBlocker} from './detected-text';
 
 export type OcrEdit={region:TextRegion;text?:string};
 // An edit the line's own letters cannot rebuild: nothing changes, and the
@@ -20,8 +20,8 @@ export class LetteringError extends Error{
 // `mix` (a single edit set in a font): the line keeps its own letters, and
 // only those the page cannot lend are drawn in the matched face; the whole
 // line is set in the font when that cannot be done.
-export async function planOcrReplacement(c:Canvas,page:Page,items:OcrEdit[],{settings,pageRegions,others,letters,autoFont,mix=true,rule=true,redraw}:{settings:OcrSettings;pageRegions:TextRegion[];others:TextRegion[];letters:boolean;autoFont:boolean;otherPages?:LetterSource[];mix?:boolean;rule?:boolean;redraw?:{face:LetterFace;ink:number}}){
- const patches:FabricObject[]=[],fonts:OcrEdit[]=[],edits:{region:TextRegion;text?:string;layer:string;letters:boolean}[]=[],drawn:string[]=[];let borrowed=0;
+export async function planOcrReplacement(c:Canvas,page:Page,items:OcrEdit[],{settings,pageRegions,others,letters,autoFont,mix=true,rule=true,redraw,ai}:{ai?:AiLetters;settings:OcrSettings;pageRegions:TextRegion[];others:TextRegion[];letters:boolean;autoFont:boolean;otherPages?:LetterSource[];mix?:boolean;rule?:boolean;redraw?:{face:LetterFace;ink:number}}){
+ const patches:FabricObject[]=[],fonts:OcrEdit[]=[],edits:{region:TextRegion;text?:string;layer:string;letters:boolean}[]=[],drawn:string[]=[],aiDrawn:string[]=[];let borrowed=0;
  for(const item of items){
   if(letters){
    // Back to the text as read: the field shows the original again (no layer).
@@ -32,9 +32,9 @@ export async function planOcrReplacement(c:Canvas,page:Page,items:OcrEdit[],{set
    // The matched face is only a ruler here (where letters laid by their ink
    // go): every pixel is the page's own.
    const face=rule&&items.length===1&&item.text!==undefined?async():Promise<LetterFace|undefined>=>{try{const made=await matchedDetectedTextbox(item.region,c,page,pageRegions,{ocrFont:settings.font,ocrStyle:settings.style,matchBlur:settings.matchBlur,autoFont,appearanceRegions:others});return 'score' in made?{family:made.text.fontFamily,weight:made.text.fontWeight,style:made.text.fontStyle,size:made.text.fontSize,fill:String(made.text.fill),softness:0,charSpacing:made.text.charSpacing,scaleX:made.text.scaleX,score:made.score as number,draw:false}:undefined;}catch{return undefined;}}:undefined;
-   const patch=item.text!==undefined?await glyphEditPatch(c,page,item.region,item.text,pageRegions,[],face):undefined;
+   const patch=item.text!==undefined?await glyphEditPatch(c,page,item.region,item.text,pageRegions,[],face,{ai}):undefined;
    if(!patch)throw new LetteringError(letterEditBlocker(item.region,item.text??item.region.text));
-   patches.push(patch);if((patch as FabricObject&{borrowed?:boolean}).borrowed)borrowed++;edits.push({region:item.region,text:item.text,layer:(patch as FabricObject&{id:string}).id,letters:true});
+   patches.push(patch);if((patch as FabricObject&{borrowed?:boolean}).borrowed)borrowed++;aiDrawn.push(...((patch as FabricObject&{aiDrawn?:string[]}).aiDrawn??[]));edits.push({region:item.region,text:item.text,layer:(patch as FabricObject&{id:string}).id,letters:true});
   }else fonts.push(item);
  }
  const transparent=fonts.length>0&&settings.background==='transparent';
@@ -78,7 +78,7 @@ export async function planOcrReplacement(c:Canvas,page:Page,items:OcrEdit[],{set
   const eraser=single&&settings.background==='sampled'?await glyphEditPatch(c,page,item.region,'',pageRegions,[],undefined,{overDrawingOnly:true}).catch(()=>undefined):undefined;
   if(eraser)erasers.push(Object.assign(eraser,{name:'Text background patch',editedText:undefined,ocrOriginalBounds:undefined,borrowed:undefined,drawn:undefined}));else covered.push(item);
  }
- return {letters:patches.length,fonts:texts.length,borrowed,drawn,fit,face:texts[0]?.fontFamily as string|undefined,transparent,edits,
+ return {letters:patches.length,fonts:texts.length,borrowed,drawn,aiDrawn,fit,face:texts[0]?.fontFamily as string|undefined,transparent,edits,
   async apply(objects:unknown[],onProgress?:(fraction:number)=>void){
    if(covered.length)await coverOcrText(c,page,covered.map(f=>f.region),objects,{mode:settings.background,color:settings.color,padding:settings.padding,others,onProgress});
    objects.push(...erasers.map(p=>p.toObject()),...patches.map(p=>p.toObject()),...texts.map(t=>t.toObject()));

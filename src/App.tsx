@@ -15,7 +15,8 @@ import {effectDefaults,type EffectName,type LayerStyle} from './layer-effects';
 import {createMask,combineMasks,invertMask,featherMask,growMask,smoothMask,colorRangeMask,maskOutline,maskBounds,maskArea,type Mask,type MaskOp} from './pixel-mask';
 import {polygonMask,samplePage,scaledMask,maskedCutout,layerMaskFromPage,hasLayerMask,maskSize,blankLayerMask,invertLayerMask} from './selection-canvas';
 import {planOcrReplacement,lettersNote,LetteringError,type OcrEdit} from './ocr-replace';
-import type {LetterFace} from './detected-text';
+import type {LetterFace,AiLetters} from './detected-text';
+import {aiLettersServer,aiDrawnWord,wordsToDraw,serverHost} from './ai-letters';
 import {readDataUrl,parseProject,imageFilePage,exportPayload} from './project-io';
 import {EditTextDialog,InlineTextEdit,FindReplaceDialog,ProofreadDialog,findMatches,replaceText} from './TextEditDialogs';
 import {Textbox} from './text-appearance';
@@ -504,13 +505,13 @@ export default function App() {
   }
 
   // Replace OCR regions in one undo step (see ocr-replace.ts).
-  async function replaceOcrRegions(items:OcrEdit[],{letters,done,refused,redraw}:{letters:boolean;done:(lettersUsed:number,fontUsed:number,borrowed:number,drawn?:string[],face?:string)=>string;refused?:(reason:string)=>void;redraw?:{face:LetterFace;ink:number}}){
+  async function replaceOcrRegions(items:OcrEdit[],{letters,done,refused,redraw,ai}:{letters:boolean;done:(lettersUsed:number,fontUsed:number,borrowed:number,drawn?:string[],face?:string,aiDrawn?:string[])=>string;refused?:(reason:string)=>void;redraw?:{face:LetterFace;ink:number};ai?:AiLetters}){
     // A field edited before starts again from its original letters, and its earlier edit layer goes.
     const regions=items.filter(i=>i.region.kind==='ocr').map(({region,text})=>({region:region.original??region,text:text??(region.original?region.text:undefined)}));if(busy||loading.current||!regions.length)return false;const originalPage=page,c=canvas.current!;setBusy(`Replacing ${regions.length} text region${regions.length===1?'':'s'}…`);
     const replaced=new Set(items.map(i=>i.region.layer).filter(Boolean)),earlier=c.getObjects().filter(o=>replaced.has((o as Obj).id)).map(o=>({o,at:c.getObjects().indexOf(o)}));
     earlier.forEach(({o})=>c.remove(o));
     try{
-      const plan=await planOcrReplacement(c,originalPage,regions,{settings:ocr,pageRegions:pageOcrRegions.current.get(originalPage.id)??textRegions,others:textRegions,letters,autoFont:!ocrFontChosen.current,redraw});
+      const plan=await planOcrReplacement(c,originalPage,regions,{settings:ocr,pageRegions:pageOcrRegions.current.get(originalPage.id)??textRegions,others:textRegions,letters,autoFont:!ocrFontChosen.current,redraw,ai});
       if(pageIdRef.current!==originalPage.id)return false;const current=capture();const objects=[...((current.pages.find(p=>p.id===originalPage.id)!.canvas.objects||[]) as unknown[])];
       await plan.apply(objects,f=>setBusy(`AI filling background… ${Math.round(f*100)}%`));
       if(pageIdRef.current!==originalPage.id)return false;
@@ -518,7 +519,7 @@ export default function App() {
       commit({...current,pages:current.pages.map(p=>p.id===originalPage.id?{...p,color:plan.transparent?'transparent':p.color,canvas:{...p.canvas,objects},thumb:undefined}:p)},true);
       // The other fields stay tappable: no rescan after the reload.
       keepRegions(before,originalPage.id,textRegions);keepRegions(projectRef.current,originalPage.id,shown);setTextRegions(shown);
-      notify(done(plan.letters,plan.fonts,plan.borrowed,plan.drawn,plan.face));return true;
+      notify(done(plan.letters,plan.fonts,plan.borrowed,plan.drawn,plan.face,plan.aiDrawn));return true;
     }catch(e){if(refused&&e instanceof LetteringError)refused(e.reason);else fail(e);return false;}finally{if(earlier.length&&pageIdRef.current===originalPage.id){earlier.forEach(({o,at})=>c.insertAt(at,o));c.requestRenderAll();}setBusy('');}
   }
   // The letters drawn in a font for an edit (those the page could not lend),
@@ -534,6 +535,16 @@ export default function App() {
   const convertAllDetectedText=async()=>{if(ocr.editMode!=='font'){fail(new Error('Convert all creates new font text. Choose New font explicitly in OCR settings first.'));return;}await replaceOcrRegions(textRegions.filter(r=>r.kind==='ocr').map(region=>({region})),{letters:false,done:(_,n)=>`${n} text regions are now crisp editable text. Undo restores the original.`});};
   const editRegionText=async(region:TextRegion,text:string)=>{if(region.kind==='pdf'){await editPdfText(region,text);return;}setTextEditRefusal('');if(await replaceOcrRegions([{region,text}],{letters:true,done:lettersNote,refused:refuse}))setTextEdit(null);};
   // After a refusal, the user may set this one line in the OCR font instead.
+  // The user agreed to upload this line (the button names the server): its missing letters are redrawn there, then read again here.
+  const editRegionWithAi=async(region:TextRegion,text:string)=>{
+    const server=aiLettersServer();if(!server)return;setTextEditRefusal('');
+    let failed='';
+    const ai:AiLetters=async(style,lacking,wanted)=>{const asked=wordsToDraw(wanted,lacking);if(!asked){failed='the words to redraw are too long for the AI letters model (24 characters at most).';return undefined;}
+      setBusy(`Redrawing “${asked}” with AI letters (${serverHost(server)})…`);
+      try{const made=await aiDrawnWord(server,style,region.original??region,asked);if(!made)failed=`the AI letters model did not draw “${asked}” legibly in this lettering.`;return made;}
+      catch(e){failed=`the AI letters server could not be reached (${e instanceof Error?e.message:String(e)}).`;return undefined;}};
+    if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>aiDrawn?.length?`The line keeps its own letters; ${[...new Set(aiDrawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(aiDrawn).size>1?'were':'was'} redrawn in its lettering by AI letters (${serverHost(server)}). Undo restores the original.`:lettersNote(l,f,b),refused:why=>refuse(failed||why)}))setTextEdit(null);
+  };
   const editRegionInFont=async(region:TextRegion,text:string)=>{if(await replaceOcrRegions([{region,text}],{letters:false,done:(_l,fonts,_b,drawn,face)=>!fonts&&drawn?.length?`The line keeps its own letters; only ${[...new Set(drawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(drawn).size>1?'are':'is'} drawn in the matched font. Select the edit to adjust their softness and ink. Undo restores the original.`:!fonts?lettersNote(1,0):`This line is now text in ${face?`${face}${extraFonts('web').some(f=>f.family===face)?' (an open font fetched for this page)':''}`:'the matched font'}, as you chose. Undo restores the original.`}))setTextEdit(null);};
   const findAndReplace=async(find:string,replacement:string,matchCase:boolean)=>{const matches=findMatches(textRegions,find,matchCase);if(await replaceOcrRegions(matches.map(region=>({region,text:replaceText(region.text,find,replacement,matchCase)})),{letters:ocr.editMode==='letters',done:(l,f,b)=>`Replaced in ${l+f} line${l+f===1?'':'s'}. `+(ocr.editMode==='letters'?lettersNote(l,f,b):'Undo restores the original.')}))setFindOpen(false);};
 
@@ -1303,7 +1314,7 @@ export default function App() {
     {modal==='crop'&&<ModalShell title="Crop page" close={()=>setModal(null)}><CropForm width={page.width} height={page.height} onApply={crop=>runExport({format:'pdf',range:String(project.pages.findIndex(p=>p.id===pageId)+1),crop,reimport:true})}/></ModalShell>}
     {modal==='signature'&&<ModalShell title="Your signature, your way" close={()=>{signaturePlacement.current=null;setPlacingSignature(false);setModal(null);}}><Signature placing={placingSignature} onAdd={(value,drawn,inkColor,ink)=>void placeSignature(value,drawn,inkColor,ink)}/></ModalShell>}
     {modal==='new'&&<ModalShell title="Start with a blank canvas" close={()=>setModal(null)}><p className="muted">Create a document, a design, or something in between. Your previous workspace remains available with Undo.</p><label className="stacked-label">Document name<input value={newName} onChange={e=>setNewName(e.target.value)}/></label><div className="preset-grid">{[{name:'A4 document',w:595,h:842,detail:'210 × 297 mm'},{name:'US Letter',w:612,h:792,detail:'8.5 × 11 in'},{name:'Square canvas',w:1080,h:1080,detail:'1080 × 1080'},{name:'Presentation',w:1280,h:720,detail:'16:9 landscape'}].map(p=><button className={newWidth===p.w&&newHeight===p.h?'active':''} key={p.name} onClick={()=>{setNewWidth(p.w);setNewHeight(p.h);}}><FileText size={22}/><strong>{p.name}</strong><span>{p.detail}</span></button>)}</div><div className="field-grid"><Field label="Width" value={newWidth} min={50} max={5000} onChange={setNewWidth}/><Field label="Height" value={newHeight} min={50} max={5000} onChange={setNewHeight}/></div><p className="fine-print">PDF dimensions use points (72 points = 1 inch).</p><div className="dialog-actions"><button className="secondary" onClick={()=>setModal(null)}>Cancel</button><button className="primary" onClick={()=>{const p=blankPage(newWidth,newHeight);p.name='Page 1';commit({version:1,name:newName||'Untitled',pages:[p],sources:{}},true);setPageId(p.id);setModal(null);}}>Create document<ArrowUpRight size={15}/></button></div></ModalShell>}
-    {textEdit&&<EditTextDialog region={textEdit} initial={textDraft} pending={!!busy} close={()=>{if(!busy)setTextEdit(null);}} apply={text=>editRegionText(textEdit,text)} asTextbox={textEdit.kind==='pdf'?text=>{void editDetectedText(textEdit,{text,allowNewFont:true});}:undefined} refusal={textEditRefusal} useFont={textEdit.kind==='ocr'?text=>void editRegionInFont(textEdit,text):undefined}/>}
+    {textEdit&&<EditTextDialog region={textEdit} initial={textDraft} pending={!!busy} close={()=>{if(!busy)setTextEdit(null);}} apply={text=>editRegionText(textEdit,text)} asTextbox={textEdit.kind==='pdf'?text=>{void editDetectedText(textEdit,{text,allowNewFont:true});}:undefined} refusal={textEditRefusal} useFont={textEdit.kind==='ocr'?text=>void editRegionInFont(textEdit,text):undefined} useAi={textEdit.kind==='ocr'&&aiLettersServer()?{host:serverHost(aiLettersServer()!),run:text=>void editRegionWithAi(textEdit,text)}:undefined}/>}
     {colorRange&&<ColorRangeDialog initial={color} preview={previewColorRange} apply={()=>{setColorRange(null);setTool(t=>['marquee','lasso','wand','object'].includes(t)?t:'wand');}} close={()=>{setRegion(colorRange.before);setColorRange(null);}}/>}
     {modal==='imagesize'&&<ImageSizeDialog width={page.width} height={page.height} close={()=>setModal(null)} apply={resizeImage}/>}
     {modal==='canvassize'&&<CanvasSizeDialog width={page.width} height={page.height} close={()=>setModal(null)} apply={resizeCanvas}/>}

@@ -10,15 +10,18 @@ import type {TextRegion} from './text-regions';
 // A digital PDF's line is written again in its own font; `asTextbox` opens it
 // as a text layer instead.
 // `refusal`: why the last Apply could not keep the original letters; `useFont`
-// then offers this one line in a font, as an explicit choice.
-export function EditTextDialog({region,initial,pending=false,close,apply,asTextbox,refusal,useFont}:{region:TextRegion;initial?:string;pending?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void}){
+// then offers this one line in a font, as an explicit choice; `useAi` (when an
+// AI letters server is set) offers to upload the line to have its missing
+// letters redrawn there, naming the server before anything is sent.
+export function EditTextDialog({region,initial,pending=false,close,apply,asTextbox,refusal,useFont,useAi}:{region:TextRegion;initial?:string;pending?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void;useAi?:{host:string;run:(text:string)=>void}}){
  const [value,setValue]=useState(initial??region.text),doubts=useDoubts(value,value===region.text?doubtfulLetters(region):[]),pdf=region.kind==='pdf';
  return <ModalShell title={pdf?'Edit PDF text':'Edit image text'} close={close}>
   <p className="muted">{pdf?'Written in the PDF\'s own font.':"Made from this page's own letters, so it matches the original."} If that is not possible, nothing changes and you can choose a font instead.</p>
   <label className="stacked-label">Text<input aria-label="New text" value={value} onChange={e=>setValue(e.target.value)} onKeyDown={e=>{if(!pending&&e.key==='Enter'&&value!==region.text)apply(value);}}/></label>
   <DoubtList doubts={doubts} onPick={(d,s)=>setValue(v=>applySuggestion(v,d,s))}/>
   {refusal&&<p className="notice lettering-refusal" role="alert">Cannot keep the original lettering: {refusal} Nothing was changed.</p>}
-  <div className="dialog-actions text-edit-actions"><button className="secondary" disabled={pending} onClick={close}>Cancel</button>{asTextbox&&<button className="secondary" disabled={pending} onClick={()=>asTextbox(value)}>New font text box</button>}{refusal&&useFont&&<button className="secondary" disabled={pending||!value.trim()} onClick={()=>useFont(value)}>Use a font for this edit</button>}<button className="primary" disabled={pending||!value.trim()||value===region.text} onClick={()=>apply(value)}>{pending?'Applying…':'Apply'}</button></div>
+  {refusal&&useAi&&<p className="muted ai-letters-consent">Redraw with AI uploads this line's image and its text to {useAi.host} to draw the missing letters in the same lettering. Nothing else leaves this device.</p>}
+  <div className="dialog-actions text-edit-actions"><button className="secondary" disabled={pending} onClick={close}>Cancel</button>{asTextbox&&<button className="secondary" disabled={pending} onClick={()=>asTextbox(value)}>New font text box</button>}{refusal&&useFont&&<button className="secondary" disabled={pending||!value.trim()} onClick={()=>useFont(value)}>Use a font for this edit</button>}{refusal&&useAi&&<button className="secondary" disabled={pending||!value.trim()} onClick={()=>useAi.run(value)}>Redraw with AI</button>}<button className="primary" disabled={pending||!value.trim()||value===region.text} onClick={()=>apply(value)}>{pending?'Applying…':'Apply'}</button></div>
  </ModalShell>;
 }
 

@@ -462,6 +462,8 @@ function sameInk(region:TextRegion,page:PageInk|undefined){return page?.ink!==un
 // size. Returns undefined when a letter cannot be found (use font text then).
 // Other pages a missing letter may be borrowed from (rendered only when needed).
 export type LetterSource={page:Page;regions:TextRegion[]};
+// The AI letters hook: the line cut from the page, the characters it lacks and the whole new text -> a drawing of them and its read regions.
+export type AiLetters=(style:HTMLCanvasElement,lacking:string[],wanted:string)=>Promise<{raster:HTMLCanvasElement;regions:TextRegion[]}|undefined>;
 
 // Ink per row over a region's box in a raster (page units), for line metrics.
 function rowInk(raster:HTMLCanvasElement,r:{left:number;top:number;width:number;height:number;background?:string}){
@@ -722,7 +724,7 @@ function tunedFace(face:LetterFace,ctx:CanvasRenderingContext2D,region:{left:num
 // `face`: the face matched with the line. It rules where letters laid by
 // their ink go; unless `face.draw` is false, letters the page cannot lend are
 // drawn in it (the caller chose a font for this edit), listed in `drawn`.
-export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[],faceOf?:LetterFace|(()=>Promise<LetterFace|undefined>),{overDrawingOnly=false,tune=true,ink=1}:{overDrawingOnly?:boolean;tune?:boolean;ink?:number}={}){
+export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[],faceOf?:LetterFace|(()=>Promise<LetterFace|undefined>),{overDrawingOnly=false,tune=true,ink=1,ai}:{overDrawingOnly?:boolean;tune?:boolean;ink?:number;ai?:AiLetters}={}){
  if(lineRegion.kind!=='ocr'||!lineRegion.glyphs)return undefined;
  // Everything below works in raster pixels, `k` per page unit.
  // A scanned PDF is cut at the scan's own resolution when the render budget
@@ -776,6 +778,19 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
   if(!planGlyphEdit(read,cells,wanted,other.regions.flatMap(r=>r.glyphs?lineCells(r.text,r.glyphs)?.filter(g=>!g.space&&g.ch!==UNREAD).map(g=>({...g,y0:0,y1:0,source:r.id}))??[]:[]),layout)&&!plan)continue;
   const source=levelRaster(await offscreenComposite(other.page,k),other.frame,k,fill);rasters.set(other.page.id,source);
   plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(source,other.regions,metrics.xHeight,region,other.page.id)],ruled);
+ }
+ // Letters found nowhere, when the user agreed to it: redrawn by the AI letters
+ // server in this line's lettering (ai-letters.ts), from the line itself, then
+ // read again; its letters are laid like another page's, sized by x-height.
+ let aiDrawn:string[]=[];
+ if(!plan&&ai){
+  const lacking=[...new Set(Array.from(wanted))].filter(ch=>/\S/.test(ch)&&ch!==UNREAD&&!cells.some(cell=>cell.ch===ch)&&!library.some(l=>l.ch===ch));
+  const pad=Math.round(region.height*.15),x0=Math.max(0,Math.floor(region.left)),y0=Math.max(0,Math.floor(region.top)-pad),w=Math.min(W-x0,Math.ceil(region.width)),h=Math.min(H-y0,Math.ceil(region.height)+2*pad);
+  if(lacking.length&&w>0&&h>0){
+   const style=document.createElement('canvas');style.width=w;style.height=h;style.getContext('2d')!.drawImage(truth,x0,y0,w,h,0,0,w,h);
+   const made=await ai(style,lacking,wanted);
+   if(made){const id='ai:'+region.id;rasters.set(id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(made.raster,made.regions,metrics.xHeight,region,id)],ruled);if(plan)aiDrawn=lacking;}
+  }
  }
  // Letters found nowhere, when a font was chosen: drawn in the matched face.
  // The line keeps every letter it has; only those are new.
@@ -869,6 +884,6 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // twice they would only come back softer.
  if(f.angle)for(let y=0;y<patchH&&y+top<ay1;y++)for(let u=0;u<patchW;u++){const o=(y*patchW+u)*4,ai=((y+top-ay0)*area.width+(u+startX-ax0))*4;if(out.data[o]===real.data[ai]&&out.data[o+1]===real.data[ai+1]&&out.data[o+2]===real.data[ai+2]&&out.data[o+3]===real.data[ai+3])out.data[o+3]=0;}
  const patch=document.createElement('canvas');patch.width=patchW;patch.height=patchH;patch.getContext('2d')!.putImageData(out,0,0);
- return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined&&q.source!=='font'),drawn,...(drawn.length&&drawnFace?{drawnFace:{...drawnFace,score:undefined,draw:undefined},drawnInk:ink}:{})});
+ return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined&&q.source!=='font'),drawn,...(aiDrawn.length?{aiDrawn}:{}),...(drawn.length&&drawnFace?{drawnFace:{...drawnFace,score:undefined,draw:undefined},drawnInk:ink}:{})});
 }
 const hexRgb=(hex:string)=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)||0);
