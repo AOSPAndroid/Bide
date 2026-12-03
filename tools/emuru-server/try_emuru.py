@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from common import load, redraw
 
 SHORT = '--short' in sys.argv
-# A style line with digits and capitals, like a document's own line (EMURU_STYLE overrides).
+# The default has no digits; EMURU_STYLE sets a line like a document's own (digits, capitals).
 STYLE = os.environ.get('EMURU_STYLE', 'Invoice total due by Friday')
 TEXTS = ['1 450', 'août', 'Lundi 14', 'Garnier', '2027'] if SHORT else ['Réglé le 3 août : 1 450 euros']
 FONTS = ['DejaVuSerif.ttf', 'arial.ttf', 'times.ttf', 'georgia.ttf', 'cour.ttf', 'verdana.ttf']
