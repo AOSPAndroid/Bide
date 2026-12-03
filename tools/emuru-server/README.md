@@ -10,7 +10,7 @@ browser.
 
 ```
 cd tools\emuru-server
-py -3.11 -m venv .venv
+py -3 -m venv .venv            # Python 3.10-3.13
 .venv\Scripts\activate
 # NVIDIA graphics card (check with: nvidia-smi):
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
