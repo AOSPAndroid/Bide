@@ -1,5 +1,6 @@
 """Load Emuru once (GPU when there is one) and redraw a line in the style of another."""
 import contextlib
+import math
 import os
 import time
 import torch
@@ -40,11 +41,59 @@ def redraw(model, style: Image.Image, style_text: str, text: str):
     # Emuru's own generate() makes the picture through numpy, which has no bf16:
     # the same steps here, back in fp32 before the conversion.
     with torch.no_grad(), precision():
-        imgs, ends = generate(model, style_text + ' ' + text, x, 8 + 4 * len(text))
+        imgs, ends = generate(model, style_text + ' ' + text, x, budget(style.width, style_text, text))
     out = ((imgs.float() + 1) / 2)[0, ..., x.size(-1):ends].clamp(0, 1).cpu()
     if out.size(-1) < 2:
         return None  # the model stopped before drawing anything
-    return trim(F.to_pil_image(out))
+    return strays(trim(F.to_pil_image(out)), text)
+
+
+def budget(style_width: int, style_text: str, text: str) -> int:
+    """Steps of 8 px the model may draw: the style line's own width per character
+    (at 64 px high), half again for margin. A flat 4 steps (32 px) per character
+    cut wide lettering short: Courier words lost their last 1-3 characters."""
+    per_char = style_width / max(1, len(style_text))
+    return max(8 + 4 * len(text), 8 + math.ceil(len(text) * per_char * 1.5 / 8))
+
+
+def strays(im: Image.Image, text: str) -> Image.Image:
+    """Drop small dark marks around the word: a sliver of the style line's last
+    letter at the very start (narrow, under half the word's ink height), or a
+    fragment well after the word, which a longer budget lets the model start
+    (narrow, under 3/4 of the word's ink height: a ':' or ',' copied from the
+    style line; a full-height "1" is kept). Kept when the text itself starts or
+    ends with punctuation. Measured on 24 edits of invented scans and PDFs on an
+    RTX A1000: 20 correct before budget() and this, 23 after."""
+    g = im.convert('L')
+    w, h = g.size
+    px = g.load()
+    cols = [[y for y in range(h) if px[x, y] < 128] for x in range(w)]
+    inked = [x for x in range(w) if cols[x]]
+    if not inked:
+        return im
+    groups, start = [], inked[0]
+    for a, b in zip(inked, inked[1:]):
+        if b - a > h // 10:
+            groups.append([start, a])
+            start = b
+    groups.append([start, inked[-1]])
+
+    def rows(gr):
+        ys = [y for x in range(gr[0], gr[1] + 1) for y in cols[x]]
+        return min(ys), max(ys)
+
+    def small(gr, rest, share):
+        top, bottom = min(rows(r)[0] for r in rest), max(rows(r)[1] for r in rest)
+        t, b = rows(gr)
+        return gr[1] - gr[0] < h // 4 and b - t < (bottom - top) * share
+    # Pale columns before the first dark ink are never a letter.
+    left, right = max(0, groups[0][0] - h // 16), w
+    if text[:1].isalnum() and len(groups) > 1 and groups[0][0] < h // 8 and small(groups[0], groups[1:], .5):
+        left = max(0, groups[1][0] - h // 16)
+        groups = groups[1:]
+    if text[-1:].isalnum() and len(groups) > 1 and groups[-1][0] - groups[-2][1] > h // 2 and small(groups[-1], groups[:-1], .75):
+        right = min(w, groups[-2][1] + 1 + h // 8)
+    return im.crop((left, 0, right, h)) if (left, right) != (0, w) else im
 
 
 def generate(model, text, x, max_new):
