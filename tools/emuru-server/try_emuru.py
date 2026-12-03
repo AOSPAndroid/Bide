@@ -5,15 +5,17 @@
                                 (what Bide would ask for: the part of a line that changes)
 
 Each group of three rows: the style line, Emuru's redraw, the real font.
-Set EMURU_PRECISION=bf16 (or fp16) on a GPU to compare with the default full precision.
+EMURU_PRECISION=fp32 compares with the GPU default (bf16). EMURU_STYLE sets the style line.
 """
+import os
 import sys
 import time
 from PIL import Image, ImageDraw, ImageFont
 from common import load, redraw
 
 SHORT = '--short' in sys.argv
-STYLE = 'Invoice total due by Friday'
+# A style line with digits and capitals, like a document's own line (EMURU_STYLE overrides).
+STYLE = os.environ.get('EMURU_STYLE', 'Invoice total due by Friday')
 TEXTS = ['1 450', 'août', 'Lundi 14', 'Garnier', '2027'] if SHORT else ['Réglé le 3 août : 1 450 euros']
 FONTS = ['DejaVuSerif.ttf', 'arial.ttf', 'times.ttf', 'georgia.ttf', 'cour.ttf', 'verdana.ttf']
 

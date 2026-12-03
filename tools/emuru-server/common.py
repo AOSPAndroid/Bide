@@ -47,7 +47,8 @@ def redraw(model, style: Image.Image, style_text: str, text: str) -> Image.Image
 
 def trim(im: Image.Image) -> Image.Image:
     """Drop a pale mark the model leaves after the word: a separate blob, more than
-    a letter's width after the last letter, much fainter than the letters."""
+    a letter's width after the last letter, at a third of the letters' darkness or
+    less (the marks seen are about a tenth; a real letter drawn lighter is kept)."""
     g = im.convert('L')
     w, h = g.size
     px = g.load()
@@ -63,6 +64,6 @@ def trim(im: Image.Image) -> Image.Image:
             groups.append((start, a))
             start = b
     groups.append((start, inked[-1]))
-    while len(groups) > 1 and max(dark[groups[-1][0]:groups[-1][1] + 1]) < peak * .5:
+    while len(groups) > 1 and max(dark[groups[-1][0]:groups[-1][1] + 1]) < peak * .33:
         groups.pop()
     return im.crop((0, 0, min(w, groups[-1][1] + 1 + h // 8), h))
