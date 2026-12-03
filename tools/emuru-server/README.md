@@ -37,7 +37,7 @@ with the same letters, fp16 garbles some fonts).
 ## 2. Run the service
 
 ```
-python server.py                       # this machine only, port 8765
+python server.py                       # this machine only, port 8790 (8765 is Bide's own PDF engine)
 ```
 
 To let other machines reach it, set a token first:
@@ -57,7 +57,7 @@ Bide will read each result back and drop lines that do not say the requested tex
 
 ## In Bide
 
-OCR settings → **AI letters server**: the address (e.g. `http://localhost:8765`
+OCR settings → **AI letters server**: the address (e.g. `http://127.0.0.1:8790`
 when Bide runs on this machine) and the token, if one is set. When a scanned
 line lacks a letter that no line of the page can lend, the refusal then offers
 **Redraw with AI**, naming the server. Only after that click is the line's

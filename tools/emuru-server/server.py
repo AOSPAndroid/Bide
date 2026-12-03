@@ -4,7 +4,7 @@
 Only used after the user agrees that the line is uploaded. Nothing is written to
 disk or logged: the line image and its text stay in memory for the one request.
 
-  python server.py                      # this machine only, port 8765
+  python server.py                      # this machine only, port 8790 (8765 is Bide's own PDF engine)
   set BIDE_AI_TOKEN=<long random value>  (Windows; export on Linux/macOS)
   python server.py --host 0.0.0.0       # reachable by others: a token is then required
 """
@@ -22,7 +22,7 @@ from common import load, redraw
 LIMIT = 4_000_000  # bytes of JSON: a line image, not a page
 p = argparse.ArgumentParser()
 p.add_argument('--host', default='127.0.0.1')
-p.add_argument('--port', type=int, default=8765)
+p.add_argument('--port', type=int, default=8790)
 p.add_argument('--origin', default='*', help="Bide's address, e.g. https://bide.example (default: any)")
 args = p.parse_args()
 TOKEN = os.environ.get('BIDE_AI_TOKEN', '')
