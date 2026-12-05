@@ -73,6 +73,16 @@ test('AI letters: off until set, named before any upload, its letters read again
   await page.getByRole('button',{name:'Redraw with AI'}).click();
   await page.locator('.lettering-refusal',{hasText:'did not draw “2875” legibly'}).waitFor({timeout:120000});
   assert.equal(asked.length,2);assert.deepEqual(await objects(),before,'the page is as it was');
+  // An all-capitals line given lowercase letters: the model draws them at the line's
+  // scale, smaller than its capitals; they are not refused for not having the
+  // capitals' height (a line of capitals has no x-height of its own).
+  await page.getByRole('button',{name:'Cancel'}).click();garbage=false;
+  const caps=page.locator('button[aria-label^="Edit detected text: PAID IN FULL"]').first();
+  await caps.press('Enter');await page.getByLabel('New text').fill('PAID IN FULL today');
+  await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});
+  await page.getByRole('button',{name:'Redraw with AI'}).click();
+  await page.getByText('redrawn in its lettering by AI letters (ai.test)',{exact:false}).waitFor({timeout:120000});
+  assert.equal(asked.at(-1).text,'today');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await server.close();}
 });

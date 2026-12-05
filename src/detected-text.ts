@@ -490,9 +490,11 @@ const scaledRegion=(r:TextRegion,k:number):TextRegion=>k===1?r:{...r,left:r.left
 
 // Glyphs of `regions` whose x-height matches (within 12%), each with its line's
 // baseline, so letters from lines with or without descenders line up.
-function letterLibrary(raster:HTMLCanvasElement,regions:TextRegion[],xHeight:number,exclude:TextRegion,page?:string):LibraryGlyph[]{
+// `xHeight` undefined: letters drawn for this line at its scale (AI letters), not checked against its x-height,
+// which a line of capitals does not have (its lowercase letters are smaller than its capitals).
+function letterLibrary(raster:HTMLCanvasElement,regions:TextRegion[],xHeight:number|undefined,exclude:TextRegion,page?:string):LibraryGlyph[]{
  return regions.filter(r=>r!==exclude&&r.kind==='ocr'&&r.glyphs).flatMap(r=>{
-  const {rows,y0}=rowInk(raster,r),m=lineMetrics(rows);if(!m||Math.abs(m.xHeight-xHeight)>Math.max(1,xHeight*.12))return [];
+  const {rows,y0}=rowInk(raster,r),m=lineMetrics(rows);if(!m||xHeight!==undefined&&Math.abs(m.xHeight-xHeight)>Math.max(1,xHeight*.12))return [];
   const own=lineCells(r.text,r.glyphs!);return own?own.filter(g=>!g.space&&g.ch!==UNREAD).map(g=>({...g,y0:r.top,y1:r.top+r.height,source:r.id,baseline:y0+m.baseline,page})):[];
  });
 }
@@ -789,7 +791,7 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
   if(lacking.length&&w>0&&h>0){
    const style=document.createElement('canvas');style.width=w;style.height=h;style.getContext('2d')!.drawImage(truth,x0,y0,w,h,0,0,w,h);
    const made=await ai(style,lacking,wanted);
-   if(made){const id='ai:'+region.id;rasters.set(id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(made.raster,made.regions,metrics.xHeight,region,id)],ruled);if(plan)aiDrawn=lacking;}
+   if(made){const id='ai:'+region.id;rasters.set(id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(made.raster,made.regions,undefined,region,id)],ruled);if(plan)aiDrawn=lacking;}
   }
  }
  // Letters found nowhere, when a font was chosen: drawn in the matched face.
