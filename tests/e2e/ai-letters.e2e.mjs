@@ -8,7 +8,7 @@ import {test} from 'node:test';import assert from 'node:assert/strict';
 import {createServer} from 'vite';import {chromium} from 'playwright-core';
 import {mkdtemp} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 
-const scan=`<body style="margin:0;background:#fff;font-family:'DejaVu Sans'"><div style="padding:40px 50px;font-size:40px;line-height:2;color:#1a1a1a">INVOICE 2870<br>PAID IN FULL</div></body>`;
+const scan=`<body style="margin:0;background:#fff;font-family:'DejaVu Sans'"><div style="padding:40px 50px;font-size:40px;line-height:2;color:#1a1a1a">INVOICE 2870<br>PAID IN FULL</div><div style="padding:0 50px;font-size:15px;color:#1a1a1a">Workshop ref 1870 Lyon</div></body>`;
 
 // The stand-in model: the asked text in DejaVu Sans, its cap height that of the
 // style line's ink (caps and digits only here), on a line 64 pixels high.
@@ -30,7 +30,7 @@ test('AI letters: off until set, named before any upload, its letters read again
  const server=await createServer({logLevel:'error',server:{port:0,host:'127.0.0.1'}});await server.listen();
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});
  try{
-  const shot=await browser.newPage({viewport:{width:520,height:220}});await shot.setContent(scan);
+  const shot=await browser.newPage({viewport:{width:520,height:290}});await shot.setContent(scan);
   const image=join(await mkdtemp(join(tmpdir(),'bide-ai-letters-')),'invoice.png');await shot.screenshot({path:image});
   const page=await browser.newPage({viewport:{width:1400,height:900}}),errors=[],asked=[];let garbage=false;page.on('pageerror',e=>errors.push(e.message));
   const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization, Content-Type'};
@@ -71,7 +71,7 @@ test('AI letters: off until set, named before any upload, its letters read again
   garbage=true;await field.press('Enter');await page.getByLabel('New text').fill('INVOICE 2875');
   await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});
   await page.getByRole('button',{name:'Redraw with AI'}).click();
-  await page.locator('.lettering-refusal',{hasText:'did not draw “2875” legibly'}).waitFor({timeout:120000});
+  await page.locator('.lettering-refusal',{hasText:/asked for “2875”, but its drawing reads|did not draw “2875” legibly/}).waitFor({timeout:120000});
   assert.equal(asked.length,2);assert.deepEqual(await objects(),before,'the page is as it was');
   // An all-capitals line given lowercase letters: the model draws them at the line's
   // scale, smaller than its capitals; they are not refused for not having the
@@ -83,6 +83,17 @@ test('AI letters: off until set, named before any upload, its letters read again
   await page.getByRole('button',{name:'Redraw with AI'}).click();
   await page.getByText('redrawn in its lettering by AI letters (ai.test)',{exact:false}).waitFor({timeout:120000});
   assert.equal(asked.at(-1).text,'today');
+  // Small print (15 px letters, a line some 20 pixels high): its drawing is read on a copy
+  // scaled up to the model's 64 pixels, and its letters still land in the line at its size.
+  // (This stand-in draws sharp letters, which read at either scale; the model's softer ones
+  // shrunk to 20 pixels are what the larger copy is for.)
+  await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();
+  const small=page.locator('button[aria-label^="Edit detected text: Workshop ref 1870"]').first();await small.waitFor({timeout:60000});
+  await small.press('Enter');await page.getByLabel('New text').fill('Workshop ref 1875 Lyon');
+  await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});
+  await page.getByRole('button',{name:'Redraw with AI'}).click();
+  await page.getByText('redrawn in its lettering by AI letters (ai.test)',{exact:false}).waitFor({timeout:120000});
+  assert.equal(asked.at(-1).text,'1875');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await server.close();}
 });

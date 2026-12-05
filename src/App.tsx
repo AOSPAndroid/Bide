@@ -541,7 +541,9 @@ export default function App() {
     let failed='';
     const ai:AiLetters=async(style,lacking,wanted)=>{const asked=wordsToDraw(wanted,lacking);if(!asked){failed='the words to redraw are too long for the AI letters model (24 characters at most).';return undefined;}
       setBusy(`Redrawing “${asked}” with AI letters (${serverHost(server)})…`);
-      try{const made=await aiDrawnWord(server,style,region.original??region,asked);failed=made?`the AI letters model drew “${asked}”, but its letters could not be fitted into this line.`:`the AI letters model did not draw “${asked}” legibly in this lettering.`;return made;}
+      try{const made=await aiDrawnWord(server,style,region.original??region,asked);
+       if(made&&'read' in made){failed=made.read?`the AI letters model was asked for “${asked}”, but its drawing reads “${made.read}”.`:`the AI letters model did not draw “${asked}” legibly in this lettering.`;return undefined;}
+       failed=made?`the AI letters model drew “${asked}”, but its letters could not be fitted into this line.`:`the AI letters model drew nothing for “${asked}” in this lettering.`;return made;}
       catch(e){failed=`the AI letters server could not be reached (${e instanceof Error?e.message:String(e)}).`;return undefined;}};
     if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>aiDrawn?.length?`The line keeps its own letters; ${[...new Set(aiDrawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(aiDrawn).size>1?'were':'was'} redrawn in its lettering by AI letters (${serverHost(server)}). Undo restores the original.`:lettersNote(l,f,b),refused:why=>refuse(failed||why)}))setTextEdit(null);
   };
