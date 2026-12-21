@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — AI letters on this computer
+
+- Draw letters a line lacks in its own lettering, in the browser and on the visitor's graphics card, when the app carries the AI letters model. Nothing is uploaded; a server remains an option.
+- Offer it for a PDF's own text as well as scans. Letters found on other lines in the same font are used first; only the others are drawn. The old text is removed from the PDF and the new text is searchable.
+- Match the drawn letters to the line's sharpness and, in monospaced fonts, its pitch. Use only the requested word when the model draws more around it.
+- Keep text typed in place while the page is still reloading.
+
 ## 2026-11-22 — Your fonts and on-demand open fonts
 
 - Merge the complete Claude branch through `57fc922`, including font uploads, on-demand matching and the new flyer/poster appearance fixtures.

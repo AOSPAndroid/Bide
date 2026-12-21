@@ -1,0 +1,66 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: |
+            public/ai/models
+            node_modules/.cache/bide-ai
+          key: ai-models-${{ hashFiles('public/ai/manifest.json') }}
+      - run: npm run assets:ocr
+      - run: npm run assets:ai
+      - run: npx tsc -b
+      - run: npm test
+      - run: npm run test:measurement
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: |
+            public/ai/models
+            node_modules/.cache/bide-ai
+          key: ai-models-${{ hashFiles('public/ai/manifest.json') }}
+      - run: npm run assets:ocr
+      - run: npm run assets:ai
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu fonts-liberation
+      - run: npx playwright-core install --with-deps chromium
+      - name: Browser tests (part ${{ matrix.shard }} of 4)
+        run: node scripts/test-e2e-shard.mjs ${{ matrix.shard }} 4

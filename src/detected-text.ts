@@ -506,6 +506,21 @@ function letterLibrary(raster:HTMLCanvasElement,regions:TextRegion[],xHeight:num
  });
 }
 
+// In a line of equal letter cells (a monospaced font in a PDF, whose cells are
+// the font's own), redrawn letters get cells of that width too, each letter in
+// the middle of its own; they come cut to their ink, and would sit too close.
+function onPitch(raster:HTMLCanvasElement,letters:LibraryGlyph[],cells:{x0:number;x1:number;space?:boolean}[],fill:string){
+ const widths=cells.filter(c=>!c.space).map(c=>c.x1-c.x0),pitch=widths.reduce((a,b)=>a+b,0)/widths.length;
+ if(widths.length<3||!letters.length||widths.some(w=>Math.abs(w-pitch)>pitch*.02))return {raster,letters};
+ const step=Math.ceil(pitch)+2,out=document.createElement('canvas');out.width=step*letters.length;out.height=raster.height;const g=out.getContext('2d',{willReadFrequently:true})!;g.fillStyle=fill;g.fillRect(0,0,out.width,out.height);
+ return {raster:out,letters:letters.map((l,i)=>{
+  const a=Math.round(l.x0),w=Math.min(step,Math.round(l.x1)-a),d=raster.getContext('2d',{willReadFrequently:true})!.getImageData(a,0,Math.max(1,w),raster.height).data,paper=[d[0],d[1],d[2]];let i0=w,i1=0;
+  for(let y=0;y<raster.height;y++)for(let x=0;x<w;x++){const p=(y*w+x)*4;if(Math.max(...[0,1,2].map(n=>Math.abs(d[p+n]-paper[n])))>60){i0=Math.min(i0,x);i1=Math.max(i1,x+1);}}
+  const x=i*step+1,shift=Math.max(0,Math.round((pitch-(i1-i0))/2));g.drawImage(raster,a+i0,0,Math.max(1,i1-i0),raster.height,x+shift,0,Math.max(1,i1-i0),raster.height);
+  return {...l,x0:x,x1:x+pitch};
+ })};
+}
+
 // The middle of each letter's ink across (its centroid over the line's rows)
 // and where that ink starts and ends, to put one letter where another stood.
 // Undefined for spaces and empty cells.
@@ -662,6 +677,43 @@ function measuredRaster(truth:HTMLCanvasElement,region:TextRegion,others:TextReg
  return {raster,busy:true};
 }
 
+// A digital PDF's line as a line of pixels with letter cells, so it can be
+// edited like a scanned one when its font lacks a letter: the cells come from
+// the PDF's own character boxes, the box and paper from the page as drawn.
+// `others`: the page's other lines; those in the very same font and size lend
+// their letters, so that only a letter found nowhere is redrawn.
+export async function pdfLineCells(p:Page,region:TextRegion,others:TextRegion[]=[]):Promise<TextRegion[]>{
+ if(!p.source)return [];
+ const k=letterRasterScale(p.width,p.height,true),page=await previewCanvas(p.source,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k));
+ try{
+  const line=lineOnPage(page,k,region);if(!line)return [];
+  const has=new Set(Array.from(region.text)),same=others.filter(r=>r.id!==region.id&&r.kind==='pdf'&&r.fontName===region.fontName&&Math.abs(r.size-region.size)<.01*region.size&&r.color===region.color&&Array.from(r.text).some(ch=>/\S/.test(ch)&&!has.has(ch)));
+  return [line,...same.slice(0,40).flatMap(r=>lineOnPage(page,k,r)??[])];
+ }finally{page.width=page.height=0;}
+}
+function lineOnPage(page:HTMLCanvasElement,k:number,region:TextRegion):TextRegion|undefined{
+ const chars=Array.from(region.text),quads=region.quads??[];if(!chars.length||quads.length!==chars.length)return undefined;
+ const xs=(q:number[])=>[q[0],q[2],q[4],q[6]],shift=region.left-Math.min(...quads.flatMap(xs));
+ const glyphs=chars.flatMap((ch,i)=>/\s/.test(ch)?[]:[{ch,x0:Math.min(...xs(quads[i]))+shift,x1:Math.max(...xs(quads[i]))+shift}]);if(!glyphs.length||glyphs.some(g=>!(g.x1>g.x0)))return undefined;
+  const x=Math.max(0,Math.floor(region.left*k)),y=Math.max(0,Math.floor(region.top*k)),w=Math.min(page.width-x,Math.ceil(region.width*k)),h=Math.min(page.height-y,Math.ceil(region.height*k));if(w<4||h<4)return undefined;
+  const d=page.getContext('2d',{willReadFrequently:true})!.getImageData(x,y,w,h).data,count=new Map<number,number>();let paper=0xffffff,most=0;
+  for(let i=0;i<d.length;i+=4){const v=d[i]<<16|d[i+1]<<8|d[i+2],n=(count.get(v)??0)+1;count.set(v,n);if(n>most){most=n;paper=v;}}
+  const bg=[paper>>16,paper>>8&255,paper&255];let top=h,bottom=-1;
+  for(let r=0;r<h;r++)for(let c=0;c<w;c++){const i=(r*w+c)*4;if(Math.max(...[0,1,2].map(n=>Math.abs(d[i+n]-bg[n])))>48){if(r<top)top=r;bottom=r;break;}}
+  if(bottom<top)return undefined;
+  return {id:region.id,text:region.text,left:glyphs[0].x0,top:(y+top)/k,width:glyphs[glyphs.length-1].x1-glyphs[0].x0,height:(bottom-top+1)/k,size:region.size,baseline:region.baseline,fontName:region.fontName,bold:region.bold,italic:region.italic,color:region.color,background:'#'+bg.map(v=>v.toString(16).padStart(2,'0')).join(''),kind:'ocr',confidence:100,glyphs};
+}
+// The redrawn line as one picture, to stand in for the PDF's text once that is
+// taken off: the line as the page draws it, with `patch` (a serialized letters
+// edit, which starts at the first changed letter) laid over it.
+export async function pdfLinePicture(p:Page,line:TextRegion,patch:Record<string,unknown>&{src:string;left:number;top:number;width:number;height:number;scaleX:number;scaleY:number}){
+ const k=1/patch.scaleX,page=await previewCanvas(p.source!,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k)),img=new Image();img.src=patch.src;await img.decode();
+ // Whole pixels of the patch's own grid, so neither picture is resampled.
+ const px=Math.round(patch.left*k),py=Math.round(patch.top*k),x0=Math.max(0,Math.min(px,Math.floor(line.left*k)-2)),y0=Math.max(0,Math.min(py,Math.floor(line.top*k)-2)),x1=Math.min(page.width,Math.max(px+patch.width,Math.ceil((line.left+line.width)*k)+2)),y1=Math.min(page.height,Math.max(py+patch.height,Math.ceil((line.top+line.height)*k)+2));
+ const out=document.createElement('canvas');out.width=x1-x0;out.height=y1-y0;const g=out.getContext('2d')!;g.drawImage(page,x0,y0,x1-x0,y1-y0,0,0,x1-x0,y1-y0);g.drawImage(img,px-x0,py-y0);page.width=page.height=0;
+ return Object.assign(new FabricImage(out,{left:x0/k,top:y0/k,scaleX:1/k,scaleY:1/k}),{id:uid(),name:patch.name as string,editedText:patch.editedText as string,ocrOriginalBounds:patch.ocrOriginalBounds,aiDrawn:patch.aiDrawn,textRemoved:true});
+}
+
 // The face a line was matched with (matchedDetectedTextbox), to draw the
 // letters an edit needs and the page does not have. Sizes in page units.
 export type LetterFace={family:string;weight:string|number;style:string;size:number;fill:string;softness:number;charSpacing?:number;scaleX?:number;score?:number;draw?:boolean};
@@ -798,7 +850,7 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
   if(lacking.length&&w>0&&h>0){
    const style=document.createElement('canvas');style.width=w;style.height=h;style.getContext('2d')!.drawImage(truth,x0,y0,w,h,0,0,w,h);
    const made=await ai(style,lacking,wanted);
-   if(made){const id='ai:'+region.id;rasters.set(id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(made.raster,made.regions,undefined,region,id)],ruled);if(plan)aiDrawn=lacking;}
+   if(made){const id='ai:'+region.id,paced=onPitch(made.raster,letterLibrary(made.raster,made.regions,undefined,region,id),cells,fill);rasters.set(id,paced.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...paced.letters],ruled);if(plan)aiDrawn=lacking;}
   }
  }
  // Letters found nowhere, when a font was chosen: drawn in the matched face.

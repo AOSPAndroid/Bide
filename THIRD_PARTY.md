@@ -37,3 +37,5 @@ The source bundle accompanies this local handoff. Public or commercial redistrib
   - SlimSAM-77 (Segment Anything, Apache-2.0; uniform int8 ONNX export from Xenova/slimsam-77-uniform) for Object select.
   - PaddleX PP-LCNet_x1_0_doc_ori (page orientation) and UVDoc (flattening photographed pages), official PaddlePaddle ONNX exports: Apache-2.0.
 
+
+- Emuru (AI letters, optional, not included in builds by default): MIT, from https://huggingface.co/blowing-up-groundhogs/emuru ; converted to ONNX with 4-bit weights by tools/emuru-server/browser.

@@ -9,6 +9,7 @@ import {cp, mkdir, readdir, rm} from 'node:fs/promises';
 export const appModels = ['ppocr-det','ppocr-latin-rec','doc-ori','sam-encoder','sam-decoder','realesr-general-x4v3'];
 async function trimForApp(dir:string) {
   for (const name of await readdir(`${dir}/ai/models`).catch(() => [] as string[])) if (name.endsWith('.onnx') && !appModels.includes(name.slice(0, -5))) await rm(`${dir}/ai/models/${name}`);
+  await rm(`${dir}/ai/emuru`, {recursive:true, force:true});
   // Office conversion needs cross-origin isolation, which app WebViews do not offer.
   await rm(`${dir}/office`, {recursive:true, force:true});
 }
@@ -29,6 +30,8 @@ export default defineConfig(({mode,command}) => {
     // Keep the complete on-origin paid engines, but omit unsupported Office files.
     // A local edition's assets may also exist in public; never copy those blindly.
     for (const name of ['licenses','favicon.svg','brand-logo.svg',...homeScreen,'_headers','ocr','ai','fonts']) await cp(`public/${name}`, `dist-saas/${name}`, {recursive:true});
+    // The AI letters model (499 MB, optional) is not deployed with the site.
+    await rm('dist-saas/ai/emuru',{recursive:true,force:true});
     await splitLargeFiles('dist-saas/ai/models');
   }}] : []), ...(mode === 'demo' ? [{name:'bide-demo-assets', async closeBundle() {
     // LaMa's verified prepared output stays on-origin to avoid a large upstream

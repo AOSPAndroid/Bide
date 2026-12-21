@@ -39,6 +39,8 @@ test('AI letters: off until set, named before any upload, its letters read again
    const body=JSON.parse(req.postData());asked.push({...body,auth:req.headers().authorization});
    return route.fulfill({status:200,headers:{...cors,'Content-Type':'image/png'},body:Buffer.from(await draw(shot,body.style,body.text,garbage),'base64')});
   });
+  // This copy of the app carries no model of its own (ai-letters-here.e2e.mjs covers that).
+  await page.route('**/ai/emuru/**',route=>route.fulfill({status:404}));
   await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles(image);
   const field=page.locator('button[aria-label^="Edit detected text: INVOICE 2870"]').first();await field.waitFor({timeout:240000});
   const objects=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas.objects;});

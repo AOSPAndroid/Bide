@@ -10,10 +10,11 @@ import type {TextRegion} from './text-regions';
 // A digital PDF's line is written again in its own font; `asTextbox` opens it
 // as a text layer instead.
 // `refusal`: why the last Apply could not keep the original letters; `useFont`
-// then offers this one line in a font, as an explicit choice; `useAi` (when an
-// AI letters server is set) offers to upload the line to have its missing
-// letters redrawn there, naming the server before anything is sent.
-export function EditTextDialog({region,initial,pending=false,loading=false,close,apply,asTextbox,refusal,useFont,useAi}:{region:TextRegion;initial?:string;pending?:boolean;loading?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void;useAi?:{host:string;run:(text:string)=>void}}){
+// then offers this one line in a font, as an explicit choice; `useAi` offers
+// to have the missing letters redrawn by AI: on this computer (`host` not
+// given; `size` the model's, loaded on first use), or on the server the user
+// set, named before the line is uploaded to it.
+export function EditTextDialog({region,initial,pending=false,loading=false,close,apply,asTextbox,refusal,useFont,useAi}:{region:TextRegion;initial?:string;pending?:boolean;loading?:boolean;close:()=>void;apply:(text:string)=>void;asTextbox?:(text:string)=>void;refusal?:string;useFont?:(text:string)=>void;useAi?:{host?:string;size?:number;run:(text:string)=>void}}){
  const [value,setValue]=useState(initial??region.text),doubts=useDoubts(value,value===region.text?doubtfulLetters(region):[]),pdf=region.kind==='pdf',unavailable=pending||loading;
  return <ModalShell title={pdf?'Edit PDF text':'Edit image text'} close={close}>
   <p className="muted">{pdf?'Written in the PDF\'s own font.':"Made from this page's own letters, so it matches the original."} If that is not possible, nothing changes and you can choose a font instead.</p>
@@ -21,8 +22,8 @@ export function EditTextDialog({region,initial,pending=false,loading=false,close
   {loading&&<p className="notice" role="status">The page is opening. Your text is kept; apply it when the page is ready.</p>}
   <DoubtList doubts={doubts} onPick={(d,s)=>setValue(v=>applySuggestion(v,d,s))}/>
   {refusal&&<p className="notice lettering-refusal" role="alert">Cannot keep the original lettering: {refusal} Nothing was changed.</p>}
-  {refusal&&useAi&&<p className="muted ai-letters-consent">Redraw with AI uploads this line's image and its text to {useAi.host} to draw the missing letters in the same lettering. Nothing else leaves this device.</p>}
-  <div className="dialog-actions text-edit-actions"><button className="secondary" disabled={pending} onClick={close}>Cancel</button>{asTextbox&&<button className="secondary" disabled={unavailable} onClick={()=>asTextbox(value)}>New font text box</button>}{refusal&&useFont&&<button className="secondary" disabled={unavailable||!value.trim()} onClick={()=>useFont(value)}>Use a font for this edit</button>}{refusal&&useAi&&<button className="secondary" disabled={pending||!value.trim()} onClick={()=>useAi.run(value)}>Redraw with AI</button>}<button className="primary" disabled={unavailable||!value.trim()||value===region.text} onClick={()=>apply(value)}>{pending?'Applying…':'Apply'}</button></div>
+  {refusal&&useAi&&<p className="muted ai-letters-consent">{useAi.host?<>Redraw with AI uploads this line's image and its text to {useAi.host} to draw the missing letters in the same lettering. Nothing else leaves this device.</>:<>Redraw with AI draws the missing letters in the same lettering, on this computer. Nothing is uploaded.{useAi.size?` The first use loads the model (${Math.round(useAi.size/1e6)} MB).`:''}</>}</p>}
+  <div className="dialog-actions text-edit-actions"><button className="secondary" disabled={pending} onClick={close}>Cancel</button>{asTextbox&&<button className="secondary" disabled={unavailable} onClick={()=>asTextbox(value)}>New font text box</button>}{refusal&&useFont&&<button className="secondary" disabled={unavailable||!value.trim()} onClick={()=>useFont(value)}>Use a font for this edit</button>}{refusal&&useAi&&<button className="secondary" disabled={unavailable||!value.trim()} onClick={()=>useAi.run(value)}>Redraw with AI</button>}<button className="primary" disabled={unavailable||!value.trim()||value===region.text} onClick={()=>apply(value)}>{pending?'Applying…':'Apply'}</button></div>
  </ModalShell>;
 }
 
