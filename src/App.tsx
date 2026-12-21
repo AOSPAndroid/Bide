@@ -76,7 +76,7 @@ import FormPanel,{FormOverlay} from './FormPanel';
 import {newField,type FormField,type FormFieldType,type PdfFormField} from './forms';
 import {createRetouchController} from './retouch-controller';
 import {useWorkspaceTools} from './workspace-tools';
-import {discoveryTool} from './discovery';
+import {discoveryTool,opensFirstInvoice} from './discovery';
 import {setMeasurementTool,trackMeasurement} from './measurement';
 
 import {TOOLS,type Obj,type Tool,type PaletteAction,type Modal} from './editor-types';
@@ -87,8 +87,8 @@ export default function App() {
   const [entryTool,setEntryTool] = useState(()=>discoveryTool(window.location.search));
   // The Photo editor, where text is detected and edited, opens first everywhere;
   // a link to one PDF tool (?tool=compress-pdf…) opens the PDF tools.
-  const [view, setView] = useState<Workspace>(()=>entryTool ? 'pdf' : 'photo');
-  useEffect(()=>{setMeasurementTool(entryTool || 'edit');trackMeasurement('editor_opened');},[]);
+  const [view, setView] = useState<Workspace>(()=>opensFirstInvoice(window.location.search) ? 'documents' : entryTool ? 'pdf' : 'photo');
+  useEffect(()=>{setMeasurementTool(entryTool || (view==='documents' ? 'other' : 'edit'));trackMeasurement('editor_opened');},[]);
   const [pdfHome, setPdfHome] = useState(true);
   const documentView = useRef<'photo'|'pdf'>(view==='pdf'?'pdf':'photo');
   const [project, setProject] = useState<Project>(demoProject);

@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowUpRight,FilePlus2,FileText,FormInput,Inbox,ReceiptText,ShieldCheck,Trash2,Users} from 'lucide-react';
 import InvoiceEditor from './InvoiceEditor';
+import FirstInvoice from './FirstInvoice';
+import {opensFirstInvoice} from './discovery';
 import {totals,checkInvoice,type Party} from './einvoice';
 import {loadDocuments,saveDocuments,emptyDocuments,newInvoice,creditNoteFor,newId,type DocumentsData,type StoredInvoice} from './invoice-store';
 import {download} from './model';
@@ -14,7 +16,7 @@ let restoreInto:((change:(d:DocumentsData)=>DocumentsData)=>void)|null=null;
 // Business documents: e-invoices (Factur-X, UBL, CII) made here, and PDF
 // forms, which open in the editor's form panel.
 export default function Documents({onFillForm,notify,ocrEngine}:{onFillForm:()=>void;notify:(message:string,action?:{label:string;run:()=>void})=>void;ocrEngine:'tesseract'|'paddle'}){
- const [data,setData]=useState<DocumentsData|null>(null),[open,setOpen]=useState<string|null>(null);
+ const [data,setData]=useState<DocumentsData|null>(null),[open,setOpen]=useState<string|null>(null),[guided,setGuided]=useState<string|null>(null),welcomed=useRef(false),openGuide=useRef<()=>void>(()=>{});
  const latest=useRef<DocumentsData|null>(null),newest=useRef<DocumentsData|null>(null),picker=useRef<HTMLInputElement>(null),[reading,setReading]=useState(''),busy=useRef(false);
  useEffect(()=>{let live=true;loadDocuments().then(d=>{if(live){latest.current=d;setData(d);}},()=>{if(live){notify('Saved invoices could not be read in this browser.');setData(emptyDocuments());}});return()=>{live=false;};},[]);
  // Saved a moment after the last change, like the editor's autosave, and at once when the page is hidden or the workspace closes.
@@ -29,6 +31,8 @@ export default function Documents({onFillForm,notify,ocrEngine}:{onFillForm:()=>
   // Leaving the workspace closes the invoice, so its entry goes too and Back leaves bide as it does from the list.
   return()=>{restoreInto=null;flush();if(history.state?.invoice)history.back();removeEventListener('popstate',pop);removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',hidden);};
  },[]);
+ // Coming from the French invoice page: straight to the guide, unless invoices were already made here.
+ useEffect(()=>{if(!data||welcomed.current)return;welcomed.current=true;if(opensFirstInvoice(location.search)&&!data.invoices.some(s=>s.status==='issued'))openGuide.current();},[data]);
  if(!data)return <main className="documents-workspace" aria-label="Documents workspace"><p className="muted">Loading…</p></main>;
  const update=(change:(d:DocumentsData)=>DocumentsData)=>setData(d=>d&&change(d));
  const put=(s:StoredInvoice)=>update(d=>({...d,invoices:d.invoices.some(x=>x.id===s.id)?d.invoices.map(x=>x.id===s.id?s:x):[s,...d.invoices]}));
@@ -38,19 +42,22 @@ export default function Documents({onFillForm,notify,ocrEngine}:{onFillForm:()=>
  // Deleting offers an Undo for a few seconds rather than asking first.
  const undoable=(text:string,restore:(d:DocumentsData)=>DocumentsData)=>notify(text,{label:'Undo',run:()=>{if(restoreInto)restoreInto(restore);else loadDocuments().then(d=>saveDocuments(restore(d))).catch(()=>notify('The deletion could not be undone.'));}});
  const current=data.invoices.find(s=>s.id===open);
+ // The guide goes on with a draft it left unfinished rather than numbering a second one.
+ const guide=()=>{const draft=data.invoices.find(s=>s.status==='draft'&&s.invoice.type==='380'&&!s.source)??newInvoice(data);setGuided(draft.id);start(draft);};
+ openGuide.current=guide;
 
- async function issue(s:StoredInvoice){
+ async function issue(s:StoredInvoice,french=false){
   const inv=s.invoice;
   if(checkInvoice(inv).some(i=>i.severity==='error'))return;
-  if(data!.invoices.some(x=>x.id!==s.id&&x.status==='issued'&&x.invoice.type===inv.type&&x.invoice.number===inv.number)){notify(`Number ${inv.number} is already used by an issued document.`);return;}
+  if(data!.invoices.some(x=>x.id!==s.id&&x.status==='issued'&&x.invoice.type===inv.type&&x.invoice.number===inv.number)){notify(french?`Le numéro ${inv.number} est déjà utilisé.`:`Number ${inv.number} is already used by an issued document.`);return;}
   try{
-   const {invoiceFile}=await import('./browser/invoice-files'),file=await invoiceFile(inv,'facturx',data!.language);
+   const {invoiceFile}=await import('./browser/invoice-files'),file=await invoiceFile(inv,'facturx',french?'fr':data!.language);
    download(file.blob,file.name);
    const issued:StoredInvoice={...s,status:'issued',issued:new Date().toISOString(),updated:new Date().toISOString()};
    // Your details and payment settings are remembered for the next invoice.
    update(d=>({...d,seller:inv.seller,payment:{...inv.payment,terms:inv.payment.terms},exemptionReason:inv.exemptionReason??d.exemptionReason,invoices:d.invoices.map(x=>x.id===s.id?issued:x)}));
-   notify(`${kind[inv.type]} ${inv.number} issued and downloaded as Factur-X.`);
-  }catch(e){notify(`The invoice could not be created: ${e instanceof Error?e.message:e}`);}
+   if(!french)notify(`${kind[inv.type]} ${inv.number} issued and downloaded as Factur-X.`);
+  }catch(e){notify(`${french?'La facture n’a pas pu être créée':'The invoice could not be created'}: ${e instanceof Error?e.message:e}`);}
  }
  async function save(s:StoredInvoice,format:'facturx'|'ubl'|'cii'){
   try{const {invoiceFile}=await import('./browser/invoice-files'),file=await invoiceFile(s.invoice,format,data!.language);download(file.blob,file.name);}
@@ -74,6 +81,9 @@ export default function Documents({onFillForm,notify,ocrEngine}:{onFillForm:()=>
  }
  const saveClient=(p:Party)=>{update(d=>{const same=d.clients.find(c=>c.name===p.name);return {...d,clients:same?d.clients.map(c=>c===same?{...p,id:c.id}:c):[...d.clients,{...p,id:newId()}]};});notify(`${p.name} saved as a client.`);};
 
+ if(current&&current.id===guided)return <main className="documents-workspace editing" aria-label="Documents workspace">
+  <FirstInvoice stored={current} onChange={invoice=>put({...current,invoice,updated:new Date().toISOString()})} onIssue={()=>issue(current,true)} onDownload={()=>void save(current,'facturx')} onFull={()=>setGuided(null)} onClose={close}/>
+ </main>;
  if(current)return <main className="documents-workspace editing" aria-label="Documents workspace">
   <InvoiceEditor stored={current} clients={data.clients} language={data.language} setLanguage={language=>update(d=>({...d,language}))}
    onChange={invoice=>put({...current,invoice,updated:new Date().toISOString()})} onBack={close}
@@ -95,6 +105,7 @@ export default function Documents({onFillForm,notify,ocrEngine}:{onFillForm:()=>
   <input ref={picker} type="file" hidden aria-label="Open an invoice file" accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.tif,.tiff,application/pdf,application/xml,text/xml,image/*" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void openInvoice(f);}}/>
   {reading&&<p className="invoice-reading" role="status"><span className="spinner"/>{reading}</p>}
   <section className="pdf-tool-section" aria-label="Start"><div className="pdf-tools-grid">
+   {!issued.length&&<button className="pdf-tool-card" lang="fr" onClick={guide}><span className="pdf-tool-icon"><ReceiptText size={22} strokeWidth={1.7}/></span><strong>Ma première facture</strong><p>Le guide en français : votre entreprise, votre client, votre prestation. Trois étapes.</p><ArrowUpRight className="pdf-tool-arrow" size={17}/></button>}
    <button className="pdf-tool-card" onClick={()=>start(newInvoice(data))}><span className="pdf-tool-icon"><ReceiptText size={22} strokeWidth={1.7}/></span><strong>New invoice</strong><p>Factur-X PDF with UBL and CII exports, checked against EN 16931 and the French rules.</p><ArrowUpRight className="pdf-tool-arrow" size={17}/></button>
    <button className="pdf-tool-card" onClick={()=>start(newInvoice(data,'386'))}><span className="pdf-tool-icon"><FileText size={22} strokeWidth={1.7}/></span><strong>Prepayment invoice</strong><p>Invoice a deposit before the work; deduct it from the final invoice as already paid.</p><ArrowUpRight className="pdf-tool-arrow" size={17}/></button>
    <button className="pdf-tool-card" onClick={onFillForm}><span className="pdf-tool-icon"><FormInput size={22} strokeWidth={1.7}/></span><strong>Fill a PDF form</strong><p>Open a PDF and fill its fields, or add text boxes, checkboxes and dropdowns to any page.</p><ArrowUpRight className="pdf-tool-arrow" size={17}/></button>

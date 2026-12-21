@@ -175,6 +175,34 @@ h1,h2,.brand {color:var(--ink)}
 .invoice-line .invoice-field.wide {grid-column:auto}
 .invoice-line-total {font-size:12px;font-weight:600;text-align:right;padding-bottom:9px;white-space:nowrap}
 .invoice-card .secondary.small {margin-top:12px;font-size:11px;padding:6px 10px;min-height:0}
+.first-invoice {max-width:760px;margin:0 auto}
+.first-invoice h1 {font-size:28px;letter-spacing:-.9px;font-weight:650;margin:18px 0}
+.first-invoice .invoice-topline {justify-content:space-between}
+.first-invoice .invoice-field {font-size:12px}
+.first-invoice .invoice-field input:not([type=checkbox]),.first-invoice .invoice-field select {font-size:14px;padding:10px 11px}
+.first-invoice .invoice-field.check {margin:18px 0 14px;font-size:13px}
+.first-invoice .invoice-field.check input {width:16px;height:16px;flex:none;margin:0}
+.first-invoice input[aria-invalid=true] {border-color:#c0392b}
+.first-invoice-error {color:#b03426;font-style:normal;font-size:12px}
+.first-invoice-error.summary {margin:16px 0 0;font-size:13px}
+.first-invoice-steps {list-style:none;display:flex;gap:8px;margin:0 0 16px;padding:0}
+.first-invoice-steps li {flex:1;border-top:3px solid var(--line);padding-top:8px}
+.first-invoice-steps li.done,.first-invoice-steps li[aria-current] {border-color:var(--accent)}
+.first-invoice-steps button {font-size:13px;color:var(--muted);gap:7px;padding:0;background:none;justify-content:flex-start;opacity:1}
+.first-invoice-steps li[aria-current] button {color:var(--ink);font-weight:650}
+.first-invoice-line {display:flex;gap:8px;align-items:flex-end;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid #eef0f3}
+.first-invoice-line>.invoice-grid {flex:1}
+.first-invoice-pay {margin:20px 0}
+.first-invoice .invoice-totals>div {font-size:13px}
+.first-invoice .invoice-totals>.grand {font-size:17px}
+.first-invoice-next {display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+.first-invoice-next button {min-height:44px;padding:0 18px;font-size:14px}
+.first-invoice-done {text-align:center;padding:44px 34px}
+.first-invoice-done>svg {color:var(--success)}
+.first-invoice-done p {max-width:52ch;margin:0 auto 12px;font-size:14px;line-height:1.6}
+.first-invoice-done .invoice-row {justify-content:center;margin-top:22px}
+.first-invoice-done .invoice-row button {flex:0 1 auto;min-height:44px;padding:0 18px;font-size:14px}
+@media (max-width:640px) {.first-invoice .invoice-grid {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.first-invoice .invoice-field.wide {grid-column:1/-1}.first-invoice-steps button {flex-direction:column;align-items:flex-start;gap:2px;text-align:left}.first-invoice h1 {font-size:23px}}
 .invoice-side {position:sticky;top:0;display:flex;flex-direction:column}
 .invoice-totals>div {display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--muted);padding:4px 0}
 .invoice-totals>div b {color:var(--ink);font-weight:600;white-space:nowrap}

@@ -32,6 +32,7 @@
     'pdf-editor': ['/pdf-editor/', 'Bide — PDF editor'],
     'merge-pdf': ['/merge-pdf/', 'Bide — Merge PDF'],
     'compress-pdf': ['/compress-pdf/', 'Bide — Compress PDF'],
+    'facture-factur-x': ['/fr/facture-factur-x/', 'Bide — Facture Factur-X'],
     pricing: ['/pricing/', 'Bide — Pricing'],
     privacy: ['/privacy/', 'Bide — Privacy'],
     help: ['/help/', 'Bide — Help'],

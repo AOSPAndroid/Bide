@@ -9,7 +9,7 @@ import config from '../discovery.config.json' with {type:'json'};
 const folder=resolve(process.argv[2]||'out');
 const mode=folder.endsWith('dist-saas')?'saas':'demo';
 const options=discoveryOptions(mode,{...loadEnv(mode,process.cwd(),'VITE_'),...process.env});
-const paths=['/','/pdf-editor/','/merge-pdf/','/compress-pdf/','/pricing/','/privacy/','/help/'];
+const paths=['/','/pdf-editor/','/merge-pdf/','/compress-pdf/','/fr/facture-factur-x/','/pricing/','/privacy/','/help/'];
 const titles=new Set();
 for (const path of paths) {
   const html=await readFile(join(folder,path,'index.html'),'utf8');
