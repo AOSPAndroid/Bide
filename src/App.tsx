@@ -2,7 +2,7 @@ import {isUncertain,fieldBox,closestTextRegion,doubtfulLetters,DOUBT,regionsAfte
 import {imagePage,imageFormats,sameKindImage} from './image-export';
 import {storedOcrLanguages,storeOcrLanguages} from './ocr-languages';
 import TextDetectionBar,{defaultOcrSettings,type OcrSettings} from './TextDetectionBar';
-import {searchableText,hasScannableContent,scanPageText,matchedDetectedTextbox,coverOcrText,aiRemoveSelection,aiSharpenImage,pageComposite,fitOneLine,pdfLineCells,pdfLinePicture} from './detected-text';
+import {searchableText,hasScannableContent,scanPageText,matchedDetectedTextbox,coverOcrText,aiRemoveSelection,aiSharpenImage,pageComposite,fitOneLine} from './detected-text';
 import SelectionBar,{ColorRangeDialog,type SelectionAction} from './SelectionBar';
 import SelectedTextDialog,{type SelectedTextResult} from './SelectedTextDialog';
 import {readSelectedText,sameReadablePage} from './read-selected-text';
@@ -18,7 +18,8 @@ import {createMask,combineMasks,invertMask,featherMask,growMask,smoothMask,color
 import {polygonMask,samplePage,scaledMask,maskedCutout,layerMaskFromPage,hasLayerMask,maskSize,blankLayerMask,invertLayerMask} from './selection-canvas';
 import {planOcrReplacement,lettersNote,LetteringError,type OcrEdit} from './ocr-replace';
 import type {LetterFace,AiLetters} from './detected-text';
-import {aiLettersServer,aiDrawnWord,serverDrawer,wordsToDraw,serverHost,type Drawer} from './ai-letters';
+import {aiLettersServer,serverHost} from './ai-letters';
+import {aiRedraw,redrawnPdfLine} from './ai-redraw';
 import {readDataUrl,parseProject,imageFilePage,exportPayload} from './project-io';
 import {EditTextDialog,InlineTextEdit,FindReplaceDialog,ProofreadDialog,findMatches,replaceText} from './TextEditDialogs';
 import {Textbox} from './text-appearance';
@@ -556,37 +557,19 @@ export default function App() {
   };
   const convertAllDetectedText=async()=>{if(ocr.editMode!=='font'){fail(new Error('Convert all creates new font text. Choose New font explicitly in OCR settings first.'));return;}await replaceOcrRegions(textRegions.filter(r=>r.kind==='ocr').map(region=>({region})),{letters:false,done:(_,n)=>`${n} text regions are now crisp editable text. Undo restores the original.`});};
   const editRegionText=async(region:TextRegion,text:string)=>{if(region.kind==='pdf'){await editPdfText(region,text);return;}setTextEditRefusal('');if(await replaceOcrRegions([{region,text}],{letters:true,done:lettersNote,refused:refuse}))setTextEdit(null);};
-  // Missing letters redrawn by AI after a refusal: on the server the user set
-  // (they agreed to upload this line; the button names it), else on this computer.
+  // Missing letters redrawn by AI after a refusal (ai-redraw.ts).
   const editRegionWithAi=async(region:TextRegion,text:string)=>{
-    const server=aiLettersServer(),where=server?` (${serverHost(server)})`:' on this computer';setTextEditRefusal('');
-    let failed='';
-    const drawer:Drawer=server?serverDrawer(server):async(style,styleText,asked,signal)=>(await import('./browser/emuru')).drawHere(style,styleText,asked,{signal,onProgress:p=>setBusy(p.loaded<p.total?`Loading the AI letters model… ${Math.round(100*p.loaded/p.total)}%`:`Redrawing “${asked}” with AI letters${where}…`)});
-    const ai:AiLetters=async(style,lacking,wanted)=>{const asked=wordsToDraw(wanted,lacking);if(!asked){failed='the words to redraw are too long for the AI letters model (24 characters at most).';return undefined;}
-      setBusy(`Redrawing “${asked}” with AI letters${where}…`);
-      try{const made=await aiDrawnWord(drawer,style,region.original??region,asked);
-       if(made&&'read' in made){failed=made.read?`the AI letters model was asked for “${asked}”, but its drawing reads “${made.read}”.`:`the AI letters model did not draw “${asked}” legibly in this lettering.`;return undefined;}
-       failed=made?`the AI letters model drew “${asked}”, but its letters could not be fitted into this line.`:`the AI letters model drew nothing for “${asked}” in this lettering.`;return made;}
-      catch(e){failed=`${server?'the AI letters server could not be reached':'the AI letters model could not run'} (${e instanceof Error?e.message:String(e)}).`;return undefined;}};
-    const note=(aiDrawn:string[]|undefined,otherwise:string)=>aiDrawn?.length?`The line keeps its own letters; ${[...new Set(aiDrawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(aiDrawn).size>1?'were':'was'} redrawn in its lettering by AI letters${where}. Undo restores the original.`:otherwise;
-    if(region.kind==='pdf'){await redrawPdfLine(region,text,ai,()=>failed,note);return;}
-    if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>note(aiDrawn,lettersNote(l,f,b)),refused:why=>refuse(failed||why)}))setTextEdit(null);
-  };
-  // A digital PDF's line whose font lacks a letter: its stored text is taken off
-  // and the line put back as a picture, its own letters with the missing ones
-  // redrawn. The new text is stored invisibly on export, for search and copy.
-  async function redrawPdfLine(region:TextRegion,text:string,ai:AiLetters,failed:()=>string,note:(aiDrawn:string[]|undefined,otherwise:string)=>string){
-    const originalPage=page,c=canvas.current;if(busy||loading.current||!c||!originalPage.source)return;setBusy('Reading this line’s letters…');
+    setTextEditRefusal('');const {ai,failed,note}=aiRedraw(region,setBusy);
+    if(region.kind==='ocr'){if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>note(aiDrawn,lettersNote(l,f,b)),refused:why=>refuse(failed()||why)}))setTextEdit(null);return;}
+    const {source,...rest}=page,c=canvas.current;if(busy||loading.current||!c||!source)return;setBusy('Reading this line’s letters…');
     try{
-      const [line,...others]=await pdfLineCells(originalPage,region,textRegions);if(!line){refuse('the letters of this line cannot be told apart.');return;}
-      const plan=await planOcrReplacement(c,originalPage,[{region:line,text}],{settings:ocr,pageRegions:[line,...others],others:[line,...others],letters:true,autoFont:!ocrFontChosen.current,ai}),made:unknown[]=[];await plan.apply(made);
-      const picture=await pdfLinePicture(originalPage,line,made[0] as Parameters<typeof pdfLinePicture>[2]),result=await removePdfText(originalPage.source,originalPage.index,region.id);
-      if(pageIdRef.current!==originalPage.id)return;
-      const current=capture(),objects=[...((current.pages.find(p=>p.id===originalPage.id)!.canvas.objects||[]) as unknown[]),picture.toObject()];setTextEdit(null);setTextRegions([]);
-      commit({...current,sources:{...current.sources,[result.id]:result.data},pages:current.pages.map(p=>p.id===originalPage.id?{...p,source:result.id,canvas:{...p.canvas,objects},thumb:undefined}:p)},true);
-      notify(note(plan.aiDrawn,'The line keeps its own letters, now as a picture. Undo restores the original.'));
+      const made=await redrawnPdfLine(c,{...rest,source},region,text,{regions:textRegions,settings:ocr,autoFont:!ocrFontChosen.current,ai});
+      if(!made){refuse('the letters of this line cannot be told apart.');return;}if(pageIdRef.current!==rest.id)return;
+      const current=capture();setTextEdit(null);setTextRegions([]);
+      commit({...current,sources:{...current.sources,[made.source.id]:made.source.data},pages:current.pages.map(p=>p.id===rest.id?{...p,source:made.source.id,canvas:{...p.canvas,objects:[...((p.canvas.objects||[]) as unknown[]),made.picture.toObject()]},thumb:undefined}:p)},true);
+      notify(note(made.aiDrawn,'The line keeps its own letters, now as a picture. Undo restores the original.'));
     }catch(e){if(e instanceof LetteringError)refuse(failed()||e.reason);else fail(e);}finally{setBusy('');}
-  }
+  };
   // After a refusal, the user may set this one line in the OCR font instead.
   const editRegionInFont=async(region:TextRegion,text:string)=>{if(await replaceOcrRegions([{region,text}],{letters:false,done:(_l,fonts,_b,drawn,face)=>!fonts&&drawn?.length?`The line keeps its own letters; only ${[...new Set(drawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(drawn).size>1?'are':'is'} drawn in the matched font. Select the edit to adjust their softness and ink. Undo restores the original.`:!fonts?lettersNote(1,0):`This line is now text in ${face?`${face}${extraFonts('web').some(f=>f.family===face)?' (an open font fetched for this page)':''}`:'the matched font'}, as you chose. Undo restores the original.`}))setTextEdit(null);};
   const findAndReplace=async(find:string,replacement:string,matchCase:boolean)=>{const matches=findMatches(textRegions,find,matchCase);if(await replaceOcrRegions(matches.map(region=>({region,text:replaceText(region.text,find,replacement,matchCase)})),{letters:ocr.editMode==='letters',done:(l,f,b)=>`Replaced in ${l+f} line${l+f===1?'':'s'}. `+(ocr.editMode==='letters'?lettersNote(l,f,b):'Undo restores the original.')}))setFindOpen(false);};
