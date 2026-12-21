@@ -11,6 +11,8 @@
 import {readFile} from 'node:fs/promises';
 
 const face=async(family,file,weight=400)=>`@font-face{font-family:"${family}";font-weight:${weight};src:url(data:font/ttf;base64,${(await readFile(new URL('../../src/browser/fonts/'+file,import.meta.url))).toString('base64')})}`;
+// A face from the system, for documents in fonts the app neither bundles nor can fetch.
+const sysFace=async(family,path,weight=400)=>`@font-face{font-family:"${family}";font-weight:${weight};src:url(data:font/ttf;base64,${(await readFile(path)).toString('base64')})}`;
 const f=(fields,id,style='')=>`<span data-f="${id}"${style?` style="${style}"`:''}>${fields[id]}</span>`;
 const row=(a,b,style='')=>`<div style="display:flex;justify-content:space-between;${style}"><span>${a}</span><span>${b}</span></div>`;
 
@@ -108,7 +110,56 @@ export const templates={
    <div style="font-size:30px;font-weight:700">${f(v,'head')}</div><div style="font-size:16px;margin:8px 0 18px">${f(v,'l1')}</div>
    <div style="font-size:16px;font-weight:700">${f(v,'l2')}</div><div style="font-size:16px">${f(v,'l3')}</div></div>`,
   edits:[['head','Marché d’automne','new'],['head','Marché de Noël','new'],['l1','Producteurs et créateurs du canton','page'],['l2','Dimanche 13 avril, de 10 h à 18 h','new'],['l3','Place du Marché, entrée libre','page']]},
+ // A party flyer with a drawing behind its text: confetti, a ribbon and
+ // stripes that run under the lines. An edit must leave the drawing as it is
+ // (a flat patch in the paper's colour wipes it).
+ party:{width:460,height:240,fonts:async()=>[await face('CarlitoF','extra/Carlito-Regular.ttf'),await face('CarlitoF','extra/Carlito-Bold.ttf',700)].join(''),
+  fields:{head:'Fête du quartier',when:'Samedi 28 juin à 18 h',where:'Square des Tilleuls',note:'Buvette, jeux et concert'},
+  html:(v)=>`<div style="position:relative;width:460px;height:240px;background:#fff7e8;color:#27324e;box-sizing:border-box;font-family:CarlitoF;overflow:hidden">
+   <svg width="460" height="240" style="position:absolute;left:0;top:0">
+    <path d="M-10 70 C 80 20, 160 120, 250 60 S 420 30, 480 90" fill="none" stroke="#ffc9a8" stroke-width="14"/>
+    <path d="M-10 150 C 90 190, 180 110, 270 160 S 400 200, 480 140" fill="none" stroke="#bfe3d0" stroke-width="10"/>
+    ${[[40,40,9,'#f7a8b8'],[120,96,6,'#9ad0f5'],[205,36,7,'#ffd76a'],[300,112,8,'#f7a8b8'],[380,52,6,'#9ad0f5'],[95,178,7,'#ffd76a'],[230,200,9,'#9ad0f5'],[345,186,6,'#f7a8b8'],[420,150,8,'#ffd76a'],[170,140,5,'#f7a8b8']].map(([x,y,r,c])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`).join('')}
+    ${[0,1,2,3,4,5].map(i=>`<line x1="${250+i*14}" y1="118" x2="${236+i*14}" y2="158" stroke="#e7d9f7" stroke-width="5"/>`).join('')}
+   </svg>
+   <div style="position:relative;padding:30px 34px">
+    <div style="font-size:32px;font-weight:700">${f(v,'head')}</div><div style="font-size:18px;font-weight:700;margin:10px 0 14px">${f(v,'when')}</div>
+    <div style="font-size:17px">${f(v,'where')}</div><div style="font-size:17px;margin-top:6px">${f(v,'note')}</div></div></div>`,
+  edits:[['head','Fête du village','new'],['head','Fête des voisins','new'],['when','Samedi 5 juillet à 19 h','new'],['when','Samedi 28 juin à 16 h','page'],['where','Square des Platanes','new'],['where','Parc des Tilleuls','new'],['note','Buvette, jeux et bal','page'],['note','Buvette, jeux et tombola','new']]},
+ // Fonts the app neither bundles nor can fetch (DejaVu Sans, a Verdana-like
+ // face; FreeSans, a Helvetica clone; DejaVu Serif): what most real documents
+ // are. No answer is "the same family"; the edit must still look like it.
+ notice:{width:470,height:300,fonts:async()=>[await sysFace('DejaVuX','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),await sysFace('DejaVuX','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',700),await sysFace('FreeX','/usr/share/fonts/truetype/freefont/FreeSans.ttf'),await sysFace('FreeX','/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',700),await sysFace('DejaVuSerifX','/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf')].join(''),
+  fields:{head:'Bibliothèque des Glycines',sub:'Avis de réservation n° 4471',t1:'Le jardin des orages',d1:'À retirer avant le 9 mai',who:'Lecteur 20-381, guichet 2',h2:'Horaires d’été',o1:'Mardi au samedi, 10 h - 18 h',o2:'Fermé le dimanche et le lundi',q:'Une lecture vaut un voyage.'},
+  html:(v)=>`<div style="width:470px;height:300px;background:#fff;color:#202124;padding:24px 32px;box-sizing:border-box">
+   <div style="font-family:DejaVuX;font-size:19px;font-weight:700">${f(v,'head')}</div><div style="font-family:DejaVuX;font-size:12px;color:#444;margin:4px 0 12px">${f(v,'sub')}</div>
+   <div style="font-family:DejaVuX;font-size:13px">${f(v,'t1')}</div><div style="font-family:DejaVuX;font-size:13px;font-weight:700">${f(v,'d1')}</div><div style="font-family:DejaVuX;font-size:11px;color:#444">${f(v,'who')}</div>
+   <div style="font-family:FreeX;font-size:16px;font-weight:700;margin-top:14px">${f(v,'h2')}</div><div style="font-family:FreeX;font-size:13px">${f(v,'o1')}</div><div style="font-family:FreeX;font-size:13px">${f(v,'o2')}</div>
+   <div style="font-family:DejaVuSerifX;font-size:13px;margin-top:12px">${f(v,'q')}</div></div>`,
+  edits:[['head','Bibliothèque des Mimosas','new'],['sub','Avis de réservation n° 5892','new'],['t1','Le jardin des brumes','new'],['d1','À retirer avant le 27 mai','new'],['who','Lecteur 64-917, guichet 3','new'],['h2','Horaires d’hiver','new'],['o1','Mercredi au vendredi, 9 h - 17 h','new'],['o2','Fermé le jeudi et le vendredi','new'],['q','Un livre vaut un voyage.','new'],['q','Chaque page ouvre un chemin.','new']]},
+ // The hard page: faces the app cannot have, in the conditions that defeat a
+ // substitute. White condensed-looking bold capitals with letter spacing on a
+ // dark band, a monospaced code, an oblique sans and an italic serif, a bold
+ // serif in colour on a tint, and 8 px grey small print. The edits need many
+ // letters the page does not have: digits into lines without digits,
+ // capitals, accents, longer words.
+ hard:{width:480,height:330,fonts:async()=>[await sysFace('DejaVuX','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),await sysFace('DejaVuX','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',700),await sysFace('DejaVuMonoX','/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'),await sysFace('DejaVuSerifX','/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf',700),await sysFace('FreeObliqueX','/usr/share/fonts/truetype/freefont/FreeSansOblique.ttf'),await sysFace('FreeItalicX','/usr/share/fonts/truetype/freefont/FreeSerifItalic.ttf')].join(''),
+  fields:{band:'CARTE DE MEMBRE',name:'Odile Ferrand',code:'KX-4417-BRD',since:'Membre depuis octobre 2019',motto:'Le plaisir de lire ensemble',price:'Cotisation : 38 euros',small:'Valable sur présentation au guichet, non cessible.',small2:'Renouvellement avant le 30 septembre.'},
+  html:(v)=>`<div style="width:480px;height:330px;background:#f4f1ea;color:#23262b;box-sizing:border-box">
+   <div style="background:#17424a;color:#fff;padding:16px 30px;font-family:DejaVuX;font-weight:700;font-size:17px;letter-spacing:2.5px">${f(v,'band')}</div>
+   <div style="padding:18px 30px">
+    <div style="font-family:DejaVuX;font-size:22px">${f(v,'name')}</div>
+    <div style="font-family:DejaVuMonoX;font-size:14px;margin:6px 0 12px;color:#3b4046">${f(v,'code')}</div>
+    <div style="font-family:FreeObliqueX;font-size:15px">${f(v,'since')}</div>
+    <div style="font-family:FreeItalicX;font-size:17px;color:#5a4a3a;margin:6px 0 12px">${f(v,'motto')}</div>
+    <div style="background:#fbe7c6;padding:8px 12px;font-family:DejaVuSerifX;font-weight:700;font-size:15px;color:#a3470f">${f(v,'price')}</div>
+    <div style="font-family:DejaVuX;font-size:8px;color:#6b7078;margin-top:12px">${f(v,'small')}</div><div style="font-family:DejaVuX;font-size:8px;color:#6b7078;margin-top:3px">${f(v,'small2')}</div></div></div>`,
+  edits:[['band','CARTE DE VISITEUR','new'],['band','PASS ANNUEL 2027','new'],['name','Odile Ferrand-Bosq','new'],['name','Yvan Kowalczyk','new'],['code','KX-9052-BRD','new'],['code','QZ-4417-WFG','new'],['since','Membre depuis janvier 2024','new'],['since','Adhérente depuis octobre 2019','new'],['motto','Le bonheur de lire ensemble','new'],['motto','Lire, écouter, partager','new'],['price','Cotisation : 45 euros','new'],['price','Abonnement : 38 euros','new'],['small','Valable sur présentation au guichet, non remboursable.','new'],['small2','Renouvellement avant le 15 décembre.','new']]},
 };
+
+// The bundled family (and weight, when it is a family of its own) each face a
+// template names is: what an edit set in a font should come out in.
+export const realFace={Arial:'Liberation Sans','Times New Roman':'Liberation Serif','Courier New':'Liberation Mono','Liberation Mono':'Liberation Mono',CarlitoF:'Carlito',ManropeT:'Manrope',NunitoX:'Nunito ExtraBold',RalewayL:'Raleway Light',RobotoB:'Roboto',RobotoL:'Roboto Light',SerifD:'DM Serif Display',VietnamP:'Be Vietnam Pro'};
 
 // How each document reaches the app. `dpi`: pixels per inch of the scan (a CSS
 // px is a point); `blur` in scan pixels; `rotate` in degrees; `noise` in grey
@@ -131,6 +182,8 @@ export const variants={
  uneven:{dpi:200,blurBelow:{from:.45,blur:1.3},noise:3,as:'png'},
  // The same inside a PDF: a low-resolution scan or a page saved as an image.
  viewpdf:{dpi:96,as:'scanpdf'},
+ // A page photographed with a phone: a little turned, out of focus, noisy, saved small.
+ phone:{dpi:150,rotate:.7,blur:.9,noise:6,jpeg:.6,as:'jpg'},
 };
 
 // The documents measured: every template clean and as a scanned PDF, and the
@@ -148,4 +201,7 @@ export const cases=[
  ['poster','clean'],['poster','soft'],
  ['readings','uneven'],['workshop','uneven'],
  ['workshop','viewsoft'],['flyer','viewsoft'],['letter','viewsoft'],
+ ['party','clean'],['party','soft'],['party','view'],
+ ['notice','clean'],['notice','soft'],['notice','pdf'],
+ ['hard','clean'],['hard','soft'],['hard','viewsoft'],['hard','phone'],['notice','phone'],
 ];

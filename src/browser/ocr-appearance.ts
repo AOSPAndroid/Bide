@@ -1,17 +1,34 @@
-import {alphaCoverage,blurCoverage,contrastCoverage,coreGain,coverageFit,matchedInkColor,coverageEdgeWidth,type Coverage} from '../ocr-appearance';
+import {alphaCoverage,blurCoverage,contrastCoverage,coreGain,coverageFit,matchedInkColor,coverageEdgeWidth,pageInk,type Coverage} from '../ocr-appearance';
 import {clampTextSoftness} from '../text-appearance';
 import {rankOcrFonts,fontCandidates,systemCandidates,type FontSample} from '../ocr-font';
 import {extendedFonts} from '../font-library';
 import {extraFonts} from '../extra-fonts';
-import {WEB_FONTS,fontIndex,describeGlyph,shortlist,loadWebFont,type Descriptor} from '../web-fonts';
+import {WEB_FONTS,fontIndex,describeGlyph,shortlist,loadWebFont,descriptorDistance,type Descriptor} from '../web-fonts';
 import {bundledFonts} from '../font-catalog';
 import {familyWeights,baseFamily} from '../font-weights';
 import type {TextRegion} from '../text-regions';
+import {lineCells,UNREAD} from '../glyph-edit';
 import type {Textbox} from '../text-appearance';
 
 type Sample={region:TextRegion;left:number;top:number;source:Coverage;font:FontSample};
 const FAMILY_MARGIN=.04;
-type Fit={family:string;score:number;softness:number;ratio:number;dx:number;dy:number;gain:number;mass?:number;masses?:number[];bold?:boolean};
+type Fit={family:string;score:number;softness:number;ratio:number;dx:number;dy:number;gain:number;mass?:number;masses?:number[];bold?:boolean;ink?:string;inkGain?:number;sx?:number};
+// Widths tried for a face's letters (scaleX), and how much better a width must fit the line to be taken.
+// A fit below this is a face that is not the page's own (a substitute).
+export const SURE_FACE=.9;
+const textFaces=()=>[...new Set([...extraFonts('yours').map(f=>f.family),...fontCandidates,...extendedFonts.filter(f=>f.category==='sans'||f.category==='serif'||f.category==='mono').map(f=>f.family),...systemCandidates])];
+// Lines whose letters are at most this unlike (shapeDistance, size aside) are
+// taken to be set in one face. Measured on invented pages: lines of one face
+// 0.00-0.12 apart (a Verdana-like face's lines 0.08-0.12), a Helvetica-like
+// face's lines 0.14-0.21 from those, bold from regular about 0.3, serif from
+// sans 0.2-0.55. (On a soft scan the two sans came within 0.09: GROUP_MARGIN.)
+const SAME_SHAPE=.125;
+// A line takes its face's substitute, fitted on its own letters, unless that
+// fits them this much worse than the line's own pick. Scores of one line
+// against substitutes are noisy (its neighbours, in other faces, weigh in):
+// one family chosen on several lines of a face is the surer estimate.
+const GROUP_MARGIN=.25;
+const SCALES=[.88,.91,.94,.97,1.03,1.06,1.09,1.12],WIDTH_MARGIN=.01;
 const median=(values:number[])=>[...values].sort((a,b)=>a-b)[values.length>>1];
 
 function samplePixels(raster:HTMLCanvasElement,r:TextRegion,regions:TextRegion[],maxArea=120000):Sample|undefined{
@@ -31,14 +48,39 @@ function samplePixels(raster:HTMLCanvasElement,r:TextRegion,regions:TextRegion[]
 // `alike`: lines proven to be in the same lettering (alikeLines), wherever on
 // the page: the lines of one list are matched together, and get one face.
 function localSamples(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],alike:TextRegion[]=[]):Sample[]{
- const usable=(r:TextRegion)=>r.kind==='ocr'&&r.id!==region.id&&(r.confidence??0)>=85&&r.text.replace(/[^\p{L}\p{N}]/gu,'').length>=4&&r.height>=6&&r.height/region.height>=.7&&r.height/region.height<=1.4;
+ const sure=(r:TextRegion)=>r.kind==='ocr'&&(r.confidence??0)>=85&&r.text.replace(/[^\p{L}\p{N}]/gu,'').length>=4&&r.height>=6;
+ const usable=(r:TextRegion)=>r.id!==region.id&&sure(r)&&r.height/region.height>=.7&&r.height/region.height<=1.4;
  const row=regions.filter(r=>usable(r)&&Math.abs((r.top+r.height/2)-(region.top+region.height/2))<region.height*.6).sort((a,b)=>Math.abs(a.left-region.left)-Math.abs(b.left-region.left)).slice(0,3);
  const same=alike.filter(r=>usable(r)&&!row.includes(r)).sort((a,b)=>Math.abs(a.top-region.top)-Math.abs(b.top-region.top)).slice(0,Math.max(0,4-row.length));
- const near=[...row,...same];
+ // The line's own letters count too when they were read surely: its face
+ // and weight were otherwise decided by its neighbours alone, and one that
+ // fits badly for a reason of its own (an "ff" ligature the text box does
+ // not draw) set an e-mail address in Raleway Regular beside lines in Light.
+ const near=[...(sure(region)&&(row.length||same.length)?[region]:[]),...row,...same].slice(0,4);
  return (near.length?near:[region]).flatMap(r=>{
   if((r.confidence??0)<75||r.text.length<4||r.width>2000)return [];
-  const sample=samplePixels(raster,r,regions);return sample?[sample]:[];
+  const sample=samplePixels(raster,leadPart(r),regions);return sample?[sample]:[];
  });
+}
+
+// The first words of a long line, as a line of their own. A face is fitted
+// by laying its letters over the line's: over a hundred characters, spacing
+// a hundredth of a letter off (another version of the face, another program's
+// kerning, a bold word) moves the line's second half off its letters, and the
+// page's own face then fitted its line 0.6 (Montserrat Light, 117 characters
+// from a word processor). Its first words hold what a fit needs, in a third
+// of the time.
+const LEAD=36;
+function leadPart(region:TextRegion):TextRegion{
+ const chars=Array.from(region.text);
+ if(region.kind!=='ocr'||!region.glyphs||region.angle||chars.length<LEAD*1.5||region.glyphs.some(g=>g.ch===UNREAD))return region;
+ const cells=lineCells(region.text,region.glyphs);if(!cells||cells.length!==chars.length)return region;
+ let end=-1;for(let i=LEAD;i<chars.length-8;i++)if(cells[i].space){end=i;break;}
+ if(end<0)return region;
+ const text=chars.slice(0,end).join(''),count=chars.slice(0,end).filter(ch=>!/\s/.test(ch)).length,last=cells[end-1];if(!(last.x1>region.left))return region;
+ const words=region.words&&region.words.map(w=>w.text).join(' ')===region.text?region.words.slice(0,text.split(' ').length):undefined;
+ const {line:_line,words:_words,...rest}=region;
+ return {...rest,text,glyphs:region.glyphs.slice(0,count),width:last.x1-region.left,...words?{words}:{}};
 }
 
 // The text's ink over a sample. Soft text is drawn sharp, four times finer,
@@ -71,10 +113,18 @@ function coverageRenderer(sample:Sample,scale=1){
 
 // Render through the same editable Textbox used by the workspace, at native
 // resolution. Fit fractional positioning without re-rendering every offset.
-export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],family:string,{autoFont,matchBlur,makeText,onFit,own=false,weights=autoFont,floor,alike,refine=true}:{autoFont:boolean;matchBlur:boolean;makeText:(region:TextRegion,family:string)=>Promise<Textbox>;onFit?:(fit:Fit)=>void;own?:boolean;weights?:boolean;floor?:number;alike?:TextRegion[];refine?:boolean}):Promise<Fit|undefined>{
+export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],family:string,{autoFont,matchBlur,makeText,onFit,own=false,weights=true,floor,alike,beat}:{beat?:number;autoFont:boolean;matchBlur:boolean;makeText:(region:TextRegion,family:string)=>Promise<Textbox>;onFit?:(fit:Fit)=>void;own?:boolean;weights?:boolean;floor?:number;alike?:TextRegion[]}):Promise<Fit|undefined>{
  // `own`: the selected line's letters alone, when its neighbours fit badly
  // (a sharp name beside a label blurred far more than the name allows).
+ // A long line is fitted on its first words (leadPart); the size found is
+ // brought back to the whole line's text box.
+ const whole=region;region=leadPart(region);
  const samples=own?[samplePixels(raster,region,regions)].filter((s):s is Sample=>!!s):localSamples(raster,region,regions,alike);if(!samples.length)return undefined;
+ const fit=await fitted();
+ if(!fit||whole===region)return fit;
+ const part=(await makeText(region,fit.family)).fontSize,full=(await makeText(whole,fit.family)).fontSize;
+ return full>0?{...fit,ratio:fit.ratio*part/full}:fit;
+ async function fitted():Promise<Fit|undefined>{
  // Font/size can use reliable neighbouring words, but edge clarity belongs
  // to the selected letters. Compare actual native pixels, not a blur-radius
  // estimate, which varies with the font's stroke thickness.
@@ -85,8 +135,12 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
  // dozen: a face outside the list was approximated by whichever fitted least
  // badly (Manrope dates were set in Lora, a serif). Handwriting and
  // decorative display faces are left out: their shapes won near ties.
- const ranked=autoFont?await rankOcrFonts(samples.map(s=>s.font),[...new Set([...extraFonts('yours').map(f=>f.family),...fontCandidates,...extendedFonts.filter(f=>f.category==='sans'||f.category==='serif'||f.category==='mono').map(f=>f.family),...systemCandidates])]):[];
- const families=[...new Set([family,...ranked.slice(0,3).map(r=>r.family)])];
+ const ranked=autoFont?await rankOcrFonts(samples.map(s=>s.font),textFaces()):[];
+ // Faces settled on the page's other lines are tried, and kept against a near
+ // tie, only for a line of their kind (serif, sans, mono): a sans that won the
+ // page's sans lines took a serif line whose few letters it fitted as well.
+ const lineKind=ranked[0]&&kindOf(ranked[0].family),sameKind=(f:string)=>(!lineKind||!kindOf(f)||kindOf(f)===lineKind)&&likeItsLines(raster,region,regions,f);
+ const families=[...new Set([family,...(autoFont?[...pageFaces.keys()].filter(sameKind):[]),...ranked.slice(0,3).map(r=>r.family)])];
  let best:Fit|undefined;
  for(const candidateFamily of families){
   const selectedText=await makeText(region,candidateFamily),selectedSize=selectedText.fontSize,selectedAscent=selectedText.top-region.top+selectedSize*.93;
@@ -103,16 +157,21 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
   };
   const allowedSoftness=(ratio:number,dx=0,dy=0)=>softnessValues.filter(softness=>allows(ratio,softness,dx,dy));
   const ratios=[.9,.925,.95,.975,1,1.025,1.05,1.075,1.1];
-  const fits:Fit[]=[];
+  const fits:Fit[]=[];let mine:Fit|undefined;
   for(const sample of samples){
    const text=await makeText(sample.region,candidateFamily),size=text.fontSize,ascent=text.top-sample.region.top+size*.93;
    text.set({fill:'#000000',objectCaching:false});const render=coverageRenderer(sample),paint=()=>render(text);
    try{
    let fit:Fit|undefined;
+   // Whole-pixel shifts as far as the line's box can be off: two pixels on
+   // small text, up to five on large (a box read at 200 dpi sat three to four
+   // pixels from its letters; the true face then fitted its own line 0.68,
+   // every placement tried being short of it, and a look-alike was taken).
+   const reach=Math.max(2,Math.min(5,Math.round(size*.07)));
    const tryShifts=(ratio:number,softness:number)=>{
     text.set({fontSize:size*ratio,left:sample.region.left,top:sample.region.top+ascent-size*ratio*.93});text.initDimensions();
     text.textSoftness=softness;const alpha=paint();
-    for(const dx of [-2,-1,0,1,2])for(const dy of [-2,-1,0,1,2]){
+    for(let dx=-reach;dx<=reach;dx++)for(let dy=-reach;dy<=reach;dy++){
      const result=coverageFit(sample.source,alpha,dx,dy);
      // Avoid unnecessary blur/resize when several candidates fit equally well.
      const score=result.score-softness*.003-Math.abs(1-ratio)*.02;
@@ -123,7 +182,8 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
    // around the best size (blurred renders are by far the slowest to paint).
    for(const ratio of ratios)tryShifts(ratio,0);
    // Softness cannot rescue a font whose crisp fit trails the best font this far.
-   if(best&&(!fit||(fit as Fit).score<best.score-.15)){fits.length=0;break;}
+   // (`beat`: the score of the face this one is tried against.)
+   if((best||beat!==undefined)&&(!fit||(fit as Fit).score<(best?.score??beat!)-.15)){fits.length=0;break;}
    if(fit&&softnessValues.length>1){
     const at=ratios.indexOf(fit.ratio);
     for(const ratio of ratios.slice(Math.max(0,at-1),at+2))for(const softness of allowedSoftness(ratio))if(softness)tryShifts(ratio,softness);
@@ -148,29 +208,41 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
     if(fit){
      // Colour from the stroke cores at the chosen placement, not the fit's gain.
      const f=fit as Fit;text.set({fontSize:size*f.ratio,left:sample.region.left+f.dx,top:sample.region.top+ascent-size*f.ratio*.93+f.dy});text.textSoftness=f.softness;text.initDimensions();
-     const painted=paint();f.gain=coreGain(sample.source,painted);f.mass=inkRatio(sample.source,painted,f.gain);fits.push(f);onFit?.(f);
+     const painted=paint();f.gain=coreGain(sample.source,painted);f.mass=inkRatio(sample.source,painted,f.gain);fits.push(f);if(sample.region.id===region.id)mine=f;onFit?.(f);
     }
    }
    }finally{render.dispose();}
   }
   if(!fits.length)continue;
+  // A line can only fit worse than its face deserves (a letter misread, a
+  // ligature): one far behind the best-fitting line is left out of the verdict.
+  {const top=Math.max(...fits.map(f=>f.score)),kept=fits.filter(f=>f.score>=top-.45);fits.length=0;fits.push(...kept);}
   const score=fits.reduce((sum,f)=>sum+f.score,0)/fits.length;
+  // (The softness of two lines is the crisper one's, not a value between that neither has.)
   const masses=fits.flatMap(f=>f.mass===undefined?[]:[f.mass]);
-  const aggregate={family:candidateFamily,score,softness:median(fits.map(f=>f.softness)),ratio:median(fits.map(f=>f.ratio)),dx:median(fits.map(f=>f.dx)),dy:median(fits.map(f=>f.dy)),gain:median(fits.map(f=>f.gain)),masses};
+  const middle={family:candidateFamily,score,softness:fits.map(f=>f.softness).sort((a,b)=>a-b)[(fits.length-1)>>1],ratio:median(fits.map(f=>f.ratio)),dx:median(fits.map(f=>f.dx)),dy:median(fits.map(f=>f.dy)),gain:median(fits.map(f=>f.gain)),masses};
+  // Among its neighbours, the line's own letters give its size, place and
+  // softness (the average of two lines is a placement neither has: a 12 px
+  // name came out 4% small beside a label in capitals); the others weigh on the face.
+  const aggregate=mine&&fits.includes(mine)?{...middle,softness:mine.softness,ratio:mine.ratio,dx:mine.dx,dy:mine.dy}:middle;
   // Combining separate medians can create a placement we never evaluated.
   // Keep an actual fitted tuple when that combination would soften the edges.
   const result=allows(aggregate.ratio,aggregate.softness,aggregate.dx,aggregate.dy)?aggregate:{...fits.reduce((a,b)=>a.score>b.score?a:b),score};
   // The page's font stays unless another fits these letters clearly better
   // (faces of one kind score within a few hundredths of each other, and a
   // near tie on one soft line used to turn Arial into Roboto or Open Sans).
-  if(!best||score>best.score+(best.family===family?FAMILY_MARGIN:0))best=result;
+  // A face that already won a line of this document is kept against a near
+  // tie too: a page is set in one or two faces, and a short line (a seat
+  // number, a date) ranked a look-alike first (Barlow for Manrope).
+  const settled=(f:string)=>f===family||pageFaces.has(baseFamily(f))&&sameKind(f);
+  if(!best||score>best.score+(settled(best.family)&&!settled(candidateFamily)?FAMILY_MARGIN:0)-(settled(candidateFamily)&&!settled(best.family)?FAMILY_MARGIN:0))best=result;
  }
  // Low confidence or mismatched OCR should retain the existing estimate. On
  // the line's own letters a lower score still beats no match: a ligature the
  // text box does not draw ("ff" in Raleway) costs a tenth of the score, and
  // the default left a light Raleway line in the page's heavy face.
  const alone=own||samples.every(s=>s.region.id===region.id);
- if(!best||best.score<(floor??(alone?.45:.55)))return alone||floor!==undefined?undefined:matchOcrAppearance(raster,region,regions,family,{autoFont,matchBlur,makeText,onFit,own:true,weights,alike,refine});
+ if(!best||best.score<(floor??(alone?.45:.55)))return alone||floor!==undefined?undefined:matchOcrAppearance(raster,region,regions,family,{autoFont,matchBlur,makeText,onFit,own:true,weights,alike});
  // Neighbours can guide the font and placement, but their ink can differ
  // from the selected line. Measure its own cores at the final fitted tuple.
  if(selected&&paintSelected){
@@ -179,6 +251,48 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
   // Neighbours set the font, size and softness, but each word's box sits a
   // pixel or two differently: the placement comes from the selected letters.
   const own=ownPlacement(selected.source,paintSelected,text);best.dx+=own.dx;best.dy+=own.dy;
+  // Size and place settled on the line's own letters, in steps down to a
+  // quarter of a percent and a quarter of a pixel: sizes are first tried
+  // 2.5% apart, which on small crisp text (a capital 8 px high) leaves the
+  // end of a line a pixel or two off, in the right face. Crisp lines only:
+  // on blurred letters it drifted to smaller, paler text (7 edits of soft scans).
+  if(best.softness<=.15){
+   const probe=await makeText(region,best.family),size0=probe.fontSize,ascent=probe.top-region.top+size0*.93;
+   probe.set({fill:'#000000',objectCaching:false});probe.textSoftness=best.softness;
+   const at=(r:number,dx:number,dy:number)=>{probe.set({fontSize:size0*r,left:region.left+dx,top:region.top+ascent-size0*r*.93+dy});probe.initDimensions();return coverageFit(selected.source,paintSelected(probe)).score;};
+   let cur={r:best.ratio,dx:best.dx,dy:best.dy},score=at(cur.r,cur.dx,cur.dy);
+   for(const [dr,d] of [[.01,.5],[.005,.25],[.0025,.25]] as const)for(let round=0;round<4;round++){
+    let moved=false;
+    for(const next of [{...cur,r:cur.r-dr},{...cur,r:cur.r+dr},{...cur,dx:cur.dx-d},{...cur,dx:cur.dx+d},{...cur,dy:cur.dy-d},{...cur,dy:cur.dy+d},{r:cur.r+dr,dx:cur.dx-d,dy:cur.dy},{r:cur.r-dr,dx:cur.dx+d,dy:cur.dy}]){
+     if(Math.abs(next.r-best.ratio)>.015||Math.abs(next.dx-best.dx)>2||Math.abs(next.dy-best.dy)>1.5)continue;
+     const v=at(next.r,next.dx,next.dy);if(v>score+.001){score=v;cur=next;moved=true;}
+    }
+    if(!moved)break;
+   }
+   // Not when the finer place draws softer edges than the letters have (a
+   // half-pixel step greys every horizontal stroke of 12 px text).
+   const edgesAt=(r:number,dx:number,dy:number)=>{at(r,dx,dy);return coverageEdgeWidth(paintSelected(probe));},was=edgesAt(best.ratio,best.dx,best.dy),now=edgesAt(cur.r,cur.dx,cur.dy);
+   if(selectedEdges!==undefined&&was!==undefined&&now!==undefined&&now>was+.05&&now>selectedEdges+.1)cur={r:best.ratio,dx:best.dx,dy:best.dy};
+   best.ratio=cur.r;best.dx=cur.dx;best.dy=cur.dy;applyOcrAppearance(text,region,best);text.set({fill:'#000000',objectCaching:false});
+  }
+  // The width of the letters. A face that is not the page's own (most real
+  // documents are set in fonts the app cannot have) is often wider or narrower
+  // for the same height: the size then fitted the line's length and drew the
+  // letters taller or shorter than the page's, or wide gaps between narrow
+  // letters (a Verdana-like line in Lato). The face is drawn a little wider
+  // or narrower (at most 12%) when that fits the line's own letters clearly
+  // better; the page's own face keeps its proportions.
+  // (Only below a sure fit: a face that fits this well is the page's own, and
+  // a stretch of a few percent then only greys its stems.)
+  {
+   const sure=best.score>=SURE_FACE,probe=await makeText(region,best.family),size0=probe.fontSize,ascent=probe.top-region.top+size0*.93;
+   probe.set({fill:'#000000',objectCaching:false});probe.textSoftness=best.softness;
+   const at=(sx:number,r:number,dx:number)=>{probe.set({scaleX:sx,fontSize:size0*r,left:region.left+best!.dx+dx,top:region.top+ascent-size0*r*.93+best!.dy});probe.initDimensions();return coverageFit(selected.source,paintSelected(probe)).score;};
+   const base=at(1,best.ratio,0);let pick={sx:1,r:best.ratio,dx:0,score:base};
+   for(const sx of SCALES)for(const m of [.97,.985,1,1.015,1.03])for(const dx of [-.5,0,.5]){const v=at(sx,best.ratio*m,dx);if(v>pick.score)pick={sx,r:best.ratio*m,dx,score:v};}
+   const edges=(sx:number,r:number,dx:number)=>{at(sx,r,dx);return coverageEdgeWidth(paintSelected(probe));},was=edges(1,best.ratio,0),now=pick.sx!==1?edges(pick.sx,pick.r,pick.dx):was;
+   if(pick.sx!==1&&pick.score>base+WIDTH_MARGIN&&!(was!==undefined&&now!==undefined&&now>was+(sure?0:.05)&&!(sure&&selectedEdges!==undefined&&now<=selectedEdges))){best.sx=pick.sx;best.ratio=pick.r;best.dx+=pick.dx;best.score+=pick.score-base;applyOcrAppearance(text,region,best);text.set({fill:'#000000',objectCaching:false});}
+  }
   const painted=paintSelected(text);best.gain=coreGain(selected.source,painted);best.bold=text.fontWeight==='bold'||Number(text.fontWeight)>=600;
   // Ink of the original letters over the ink of the text as fitted: 1 when
   // the weight is right, whatever the blur (blur moves ink, it keeps its mass).
@@ -192,60 +306,70 @@ export async function matchOcrAppearance(raster:HTMLCanvasElement,region:TextReg
   // colour is raised until the totals agree (never past full ink).
   if(mine!==undefined&&best.softness>=.6&&mine>1.03&&mine<1.35)best.gain=Math.min(1,best.gain*mine);
  }
+ // The family's own weights first. Light letters fit their family's regular
+ // face poorly (Montserrat Light lines: under 0.9 in Montserrat), and the
+ // search for other families that followed tried eighteen of them on three
+ // lines (100 s on a long line) before the Light that fits was ever drawn.
+ if(weights&&autoFont&&best.score<.97&&best.mass!==undefined){const own=await heaviness(raster,region,regions,best,{autoFont,matchBlur,makeText,onFit,alike},best.softness>=.3?pageInk(region,regions):undefined);if(own!==best&&own.score>best.score&&own.mass!==undefined)best=own;}
  // No bundled face fits well: the page's letters pick open families from the
  // index (web-fonts.ts), which are downloaded and compared on the pixels.
  if(weights&&autoFont&&WEB_FONTS&&best.score<.97){
-  for(const family of await webCandidates(samples)){
-   const other=await matchOcrAppearance(raster,region,regions,family,{autoFont:false,matchBlur,makeText,onFit,weights:false,alike,refine:false});
-   if(other&&other.score>best.score+.03){best=other;if(!webWinners.includes(family))webWinners.unshift(family);}
+  for(const family of await webCandidates(samples,true,f=>likeItsLines(raster,region,regions,f))){
+   const other=await matchOcrAppearance(raster,region,regions,family,{autoFont:false,matchBlur,makeText,onFit,weights:false,alike,...best.softness?{}:{beat:best.score}});
+   if(other&&other.score>best.score+.03){best=other;if(!webWinners.includes(family))webWinners.unshift(family);wonOn(family,region);}
   }
  }
- // Choose the weight before fine size/position probing: those small geometry
- // changes must not make a correctly heavy line switch to a lighter face.
- if(weights&&best.mass!==undefined)best=await heaviness(raster,region,regions,best,{autoFont,matchBlur,makeText,onFit,alike});
- // Compare the familiar family in its fitted weight before switching faces:
- // a Light face can match the scan while its Regular face loses to a new
- // candidate. Use the existing family margin on the fully weighted fits.
- // A fit within the existing ink margin cannot improve by that margin,
- // so avoid a second family/weight search when its ink already agrees.
- if(autoFont&&best.mass&&Math.abs(Math.log(best.mass))>.08&&baseFamily(best.family)!==baseFamily(family)){
-  const familiar=await matchOcrAppearance(raster,region,regions,family,{autoFont:false,matchBlur,makeText,onFit,own,weights,floor,alike,refine:false});
-  if(familiar){
-   // The shape fit favours heavier strokes; use the same ink improvement
-   // and shape tolerance as weight matching before discarding a Light face.
-   const inkBetter=!!(familiar.mass&&best.mass&&Math.abs(Math.log(familiar.mass))<Math.abs(Math.log(best.mass))-.08);
-   if(best.score<=familiar.score+FAMILY_MARGIN||(familiar.score>=best.score-.25&&inkBetter))best=familiar;
-  }
+ // A face the app cannot have is matched by a substitute, and each line of
+ // it took the one that fitted its own few letters best: one Verdana-like
+ // face came out in Work Sans, Carlito, Noto Sans and Lato on four lines of
+ // one page. The lines set in one face (by their letters' shapes) get one
+ // substitute, chosen on several of them; a line keeps its own only when it
+ // fits that line clearly better.
+ if(weights&&autoFont&&best.score<SURE_FACE){
+  const face=await groupFace(raster,region,regions,makeText,matchBlur);
+  if(face&&face!==best.family){const other=await matchOcrAppearance(raster,region,regions,face,{autoFont:false,matchBlur,makeText,onFit,weights:false,own:true,floor:0});if(other&&other.score>=best.score-GROUP_MARGIN)best=other;}
  }
- // Refine only the chosen face, using the same crisp-only bounded search.
- // Weight trials request the unrefined fit so their ink comparison is stable.
- if(refine&&best.softness<=.15&&selected&&paintSelected){
-  const text=await makeText(region,best.family);applyOcrAppearance(text,region,best);
-  const probe=await makeText(region,best.family),size0=probe.fontSize,ascent=probe.top-region.top+size0*.93;
-  probe.set({fill:'#000000',objectCaching:false});probe.textSoftness=best.softness;
-  const at=(r:number,dx:number,dy:number)=>{probe.set({fontSize:size0*r,left:region.left+dx,top:region.top+ascent-size0*r*.93+dy});probe.initDimensions();return coverageFit(selected.source,paintSelected(probe)).score;};
-  let cur={r:best.ratio,dx:best.dx,dy:best.dy},score=at(cur.r,cur.dx,cur.dy);
-  for(const [dr,d] of [[.01,.5],[.005,.25],[.0025,.25]] as const)for(let round=0;round<4;round++){
-   let moved=false;
-   for(const next of [{...cur,r:cur.r-dr},{...cur,r:cur.r+dr},{...cur,dx:cur.dx-d},{...cur,dx:cur.dx+d},{...cur,dy:cur.dy-d},{...cur,dy:cur.dy+d},{r:cur.r+dr,dx:cur.dx-d,dy:cur.dy},{r:cur.r-dr,dx:cur.dx+d,dy:cur.dy}]){
-    if(Math.abs(next.r-best.ratio)>.015||Math.abs(next.dx-best.dx)>2||Math.abs(next.dy-best.dy)>1.5)continue;
-    const v=at(next.r,next.dx,next.dy);if(v>score+.001){score=v;cur=next;moved=true;}
-   }
-   if(!moved)break;
-  }
-  best.ratio=cur.r;best.dx=cur.dx;best.dy=cur.dy;applyOcrAppearance(text,region,best);text.set({fill:'#000000',objectCaching:false});
-  const painted=paintSelected(text);best.gain=coreGain(selected.source,painted);best.bold=text.fontWeight==='bold'||Number(text.fontWeight)>=600;
-  const mine=inkRatio(selected.source,painted,best.gain),all=[...best.masses??[],...mine===undefined?[]:[mine]];
-  if(all.length)best.mass=median(all);
- }
- return best;
+ // A soft line's own colour is not sure (thin strokes blurred never reach
+ // their ink): the colour of the page's other lines it may share is the reference.
+ const target=weights&&best.softness>=.3?pageInk(region,regions):undefined;
+ const chosen=weights&&best.mass!==undefined?await heaviness(raster,region,regions,best,{autoFont,matchBlur,makeText,onFit,alike},target):best;
+ // (Only up to it: a line reads paler than it was printed, not stronger.)
+ if(target&&chosen.gain<=target.gain&&target.gain-chosen.gain<=.08){chosen.gain=target.gain;chosen.ink=target.color;chosen.inkGain=target.gain;}
+ // Remembered for the document's other lines when the match is a sure one.
+ if(weights&&autoFont&&chosen.score>=.8){pageFaces.set(baseFamily(chosen.family),(pageFaces.get(baseFamily(chosen.family))??0)+1);wonOn(chosen.family,region);}
+ return chosen;
  }finally{paintSelected?.dispose();}
+ }
 }
 
 // Open families whose letters look like the samples', downloaded and ready
 // to draw (at most four; none when the index or the network is not there).
 const webWinners:string[]=[];
-async function webCandidates(samples:Sample[]){
+// Serif, sans or mono: of the app's faces, and of the open families fetched.
+const webKinds=new Map<string,string>();
+// The lines each face won (surely, or as an open family) on this document,
+// and the letters of lines measured (lineShapes), by line id.
+const facesWon=new Map<string,Set<string>>(),shapesOf=new Map<string,Map<string,Descriptor>>();
+function wonOn(family:string,region:TextRegion){const f=baseFamily(family);facesWon.set(f,new Set([...facesWon.get(f)??[],region.id]));}
+// Whether a face won on other lines may weigh on this one: not when this
+// line's letters are unlike theirs (median over those that can be compared
+// above SHAPE_APART): a sans that won a page's sans lines was taken for its
+// serif line, whose few blurred letters it fitted as well.
+const SHAPE_APART=.15;
+function likeItsLines(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],family:string){
+ const won=[...facesWon.get(baseFamily(family))??[]].filter(id=>id!==region.id);if(!won.length)return true;
+ const shape=(r:TextRegion)=>{let v=shapesOf.get(r.id);if(!v){v=lineShapes(raster,r,regions);shapesOf.set(r.id,v);}return v;};
+ const d=won.flatMap(id=>{const r=regions.find(x=>x.id===id);const v=r&&shapeDistance(shape(region),shape(r));return v?[v.distance]:[];});
+ return !d.length||median(d)<=SHAPE_APART;
+}
+let appKinds:Map<string,string>|undefined;
+function kindOf(family:string){appKinds??=new Map([...extendedFonts,...bundledFonts].map(f=>[f.family,f.category]));return appKinds.get(baseFamily(family))??webKinds.get(baseFamily(family));}
+// Faces matched surely on the document being edited (forgetPageFaces when another opens).
+const pageFaces=new Map<string,number>();
+// The weight taken surely for a family on that document (heaviness).
+const pageWeights=new Map<string,string>();
+export const forgetPageFaces=()=>{pageFaces.clear();pageWeights.clear();webWinners.length=0;pageGroups.clear();groupFaces.clear();facesWon.clear();shapesOf.clear();};
+async function webCandidates(samples:Sample[],winners=true,like:(family:string)=>boolean=()=>true){
  const index=await fontIndex();if(!index)return [];
  const glyphs:{ch:string;d:Descriptor}[]=[];
  for(const s of samples){
@@ -253,10 +377,14 @@ async function webCandidates(samples:Sample[]){
   const cover=s.source.data.map(v=>v/peak);
   for(const g of s.region.glyphs??[]){if(glyphs.length>=48)break;if(!/^[a-zA-Z0-9]$/.test(g.ch))continue;const d=describeGlyph(cover,s.source.width,s.source.height,Math.floor(g.x0-s.left),Math.ceil(g.x1-s.left));if(d)glyphs.push({ch:g.ch,d});}
  }
- const bundled=new Set(bundledFonts.map(f=>f.family)),eligible=new Set(index.families.filter(f=>['sans','sans_serif','serif','mono','monospace'].includes(f.category.toLowerCase())).map(f=>f.family)),out:string[]=[...webWinners.slice(0,3)];
- const picks=shortlist(index,glyphs,6,f=>bundled.has(f)||!eligible.has(f));
+ // Families that already won a line this session come first: a page is
+ // mostly set in one or two faces, and a short line shortlists less surely.
+ // (Of the shortlist's kind only: a sans that won the page's other lines was
+ // tried first on a serif line, and fitted its few letters best.)
+ const bundled=new Set(bundledFonts.map(f=>f.family)),picks=shortlist(index,glyphs,6,f=>bundled.has(f)),kind=picks[0]?.family.category;
+ const out:string[]=winners?webWinners.filter(w=>index.families.find(f=>f.family===w)?.category===kind&&like(w)).slice(0,3):[];
  const loaded=await Promise.all(picks.map(pick=>loadWebFont(index,pick.family)));
- for(let i=0;i<picks.length;i++)if(loaded[i]&&!out.includes(picks[i].family.family))out.push(picks[i].family.family);
+ picks.forEach((pick,i)=>{if(!loaded[i])return;webKinds.set(pick.family.family,pick.family.category);if(!out.includes(pick.family.family))out.push(pick.family.family);});
  return out;
 }
 
@@ -282,22 +410,39 @@ function inkRatio(source:Coverage,painted:Coverage,gain:number){
 // loses most of its overlap: that title scored 0.46 in Light, 0.68 in
 // Regular), so the ink decides: a weight is taken when its ink is clearly
 // closer, unless its shapes fit far worse.
-async function heaviness(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],fit:Fit,options:{autoFont:boolean;matchBlur:boolean;makeText:(region:TextRegion,family:string)=>Promise<Textbox>;onFit?:(fit:Fit)=>void;alike?:TextRegion[]}){
+async function heaviness(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],fit:Fit,options:{autoFont:boolean;matchBlur:boolean;makeText:(region:TextRegion,family:string)=>Promise<Textbox>;onFit?:(fit:Fit)=>void;alike?:TextRegion[]},target?:{color:string;gain:number}){
  // Only the weights on the side the ink points to (lighter when the match has
  // too much ink, heavier when too little), nearest first: ink grows with the
  // weight, so the walk stops once two weights in a row move away from the
  // original's (the regular face drawn bold sits between SemiBold and ExtraBold).
  // (Regular may be set bold, so it is on both sides.)
+ // On a soft line a heavier face drawn paler fits the pixels as well as the
+ // right one at full colour (Raleway Regular in a white 44 levels short, for
+ // Light beside lines in plain white), and each then has its ink: there the
+ // ink is counted at the colour of the page's other lines (pageInk).
+ const mass=(f:Fit)=>target&&fit.softness>=.6?f.mass!*f.gain/target.gain:f.mass!;
  const base=baseFamily(fit.family),value=(f:string)=>familyWeights(base).find(w=>w.family===f)?.value??400,current=fit.family===base&&fit.bold?700:value(fit.family);
- const faces=[base,...familyWeights(base).map(w=>w.family)].filter(f=>f!==fit.family&&(fit.mass!<1?value(f)<=500:value(f)>=500||f===base)).sort((a,b)=>Math.abs(value(a)-current)-Math.abs(value(b)-current));
- if(!faces.length)return fit;
- const off=(f:Fit)=>Math.abs(Math.log(f.mass!));let best=fit,bestOff=off(fit),misses=0;
+ const faces=[base,...familyWeights(base).map(w=>w.family)].filter(f=>f!==fit.family&&(mass(fit)<1?value(f)<=500:value(f)>=500||f===base)).sort((a,b)=>Math.abs(value(a)-current)-Math.abs(value(b)-current));
+ const known=pageWeights.get(base);
+ if(!faces.length&&(!known||known===fit.family))return fit;
+ // Ink off the original's, less what its shapes fit better than the match's
+ // (never more for shapes that fit worse: a hairline a fraction of a pixel off loses most of its overlap)
+ // (Nunito ExtraBold on a soft scan: ink 0.06 closer, letters 0.02 better).
+ const off=(f:Fit)=>Math.abs(Math.log(mass(f))),cost=(f:Fit)=>off(f)-Math.max(0,Math.min(.1,f.score-fit.score));
+ const tried=new Map<string,Fit|undefined>(),fitted=async(face:string)=>{if(!tried.has(face))tried.set(face,await matchOcrAppearance(raster,region,regions,face,{...options,autoFont:false,weights:false,floor:.3}));return tried.get(face);};
+ let best=fit,bestOff=off(fit),misses=0;
  for(const face of faces){
-  const other=await matchOcrAppearance(raster,region,regions,face,{...options,autoFont:false,weights:false,refine:false,floor:.3});
+  const other=await fitted(face);
   if(!other?.mass||other.score<fit.score-.25)continue;
   const o=off(other);if(o<bestOff){best=other;bestOff=o;misses=0;}else if(o>bestOff+.02&&++misses>=2)break;
  }
- return bestOff<off(fit)-.08?best:fit;
+ // A weight is taken when it is clearly closer. Between two that are about
+ // as close, the one already taken surely for this family on this document
+ // (the e-mail line of a card whose other lines came out in Raleway Light).
+ if(cost(fit)-cost(best)>=.08){pageWeights.set(base,best.family);return best;}
+ if(known&&known!==fit.family){const k=await fitted(known);if(k?.mass&&k.score>=fit.score-.12&&cost(k)<=cost(fit)+.08)return k;}
+ else if([...tried.values()].some(f=>f?.mass)&&[...tried.values()].every(f=>!f?.mass||cost(f)>=cost(fit)+.08))pageWeights.set(base,fit.family);
+ return fit;
 }
 
 // The text moved over its own letters, whole pixels then quarters, within
@@ -387,6 +532,77 @@ export function matchOcrInk(raster:HTMLCanvasElement,region:TextRegion,regions:T
 export function applyOcrAppearance(text:Textbox,region:TextRegion,fit:Fit){
  const size=text.fontSize,ascent=text.top-region.top+size*.93;
  text.set({fontSize:size*fit.ratio,left:region.left+fit.dx,top:region.top+ascent-size*fit.ratio*.93+fit.dy,
-  fill:matchedInkColor(region.color,region.background||'#ffffff',fit.gain)});
- text.textSoftness=fit.softness;text.initDimensions();
+  fill:fit.ink&&fit.gain===fit.inkGain?fit.ink:matchedInkColor(region.color,region.background||'#ffffff',fit.gain)});
+ text.set({scaleX:fit.sx??1});text.textSoftness=fit.softness;text.initDimensions();
+}
+
+// The letters of a line as the font index describes them: each character's
+// ink scaled to 8x8, whatever its size, so lines of one face in different
+// sizes describe alike.
+export function lineShapes(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[]){
+ const out=new Map<string,Descriptor>(),s=region.glyphs&&region.kind==='ocr'?samplePixels(raster,region,regions):undefined;if(!s)return out;
+ let peak=0;for(const v of s.source.data)if(v>peak)peak=v;if(peak<=0)return out;
+ const cover=s.source.data.map(v=>v/peak);
+ for(const g of region.glyphs!){if(out.has(g.ch)||!/^[a-zA-Z0-9]$/.test(g.ch))continue;const d=describeGlyph(cover,s.source.width,s.source.height,Math.floor(g.x0-s.left),Math.ceil(g.x1-s.left));if(d)out.set(g.ch,d);}
+ return out;
+}
+// How unlike two lines' letters are (the median over the characters they
+// share), with the number shared; undefined under three.
+export function shapeDistance(a:Map<string,Descriptor>,b:Map<string,Descriptor>){
+ const d:number[]=[];for(const [ch,x] of a){const y=b.get(ch);if(y)d.push(descriptorDistance(x,y));}
+ return d.length>=3?{distance:median(d),shared:d.length}:undefined;
+}
+
+// The lines of the page set in one face: groups whose every two lines (that
+// share three characters) are at most SAME_SHAPE unlike, merged closest first,
+// once per page (by the lines' ids). Every pair, not a chain: on a soft scan a
+// Verdana-like and a Helvetica-like face each had a line 0.09 from one of the
+// other's, though most of their lines were 0.11-0.17 apart.
+const pageGroups=new Map<string,string[][]>();
+function faceGroups(raster:HTMLCanvasElement,lines:TextRegion[],regions:TextRegion[]){
+ const key=lines.map(r=>r.id).join('|'),known=pageGroups.get(key);if(known)return known;
+ const shapes=lines.map(r=>lineShapes(raster,r,regions)),d=lines.map((_,i)=>lines.map((_,j)=>i===j?undefined:shapeDistance(shapes[i],shapes[j])?.distance));
+ let groups=lines.map((_,i)=>[i]);
+ // The farthest two lines of two groups, undefined when no pair can be compared.
+ const far=(a:number[],b:number[])=>{let m:number|undefined;for(const i of a)for(const j of b){const v=d[i][j];if(v!==undefined)m=Math.max(m??0,v);}return m;};
+ for(;;){
+  let pick:[number,number,number]|undefined;
+  for(let a=0;a<groups.length;a++)for(let b=a+1;b<groups.length;b++){const v=far(groups[a],groups[b]);if(v!==undefined&&v<=SAME_SHAPE&&(!pick||v<pick[2]))pick=[a,b,v];}
+  if(!pick)break;
+  groups=[...groups.filter((_,n)=>n!==pick![0]&&n!==pick![1]),[...groups[pick[0]],...groups[pick[1]]]];
+ }
+ const out=groups.map(g=>g.map(i=>lines[i].id));pageGroups.set(key,out);return out;
+}
+// The substitute for the face of `region`'s line: the family that fits the
+// group's longest lines best on average (crisp fits of each line's own
+// letters), among the bundled faces ranked first for them and the open
+// families their letters shortlist. The same for every line of the group,
+// whichever is edited first.
+const groupFaces=new Map<string,Promise<string|undefined>>();
+function groupFace(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],makeText:(region:TextRegion,family:string)=>Promise<Textbox>,matchBlur:boolean){
+ const lines=regions.filter(r=>r.kind==='ocr'&&r.glyphs&&!r.angle===!region.angle);
+ const mine=lines.length>=2?faceGroups(raster,lines,regions).find(g=>g.includes(region.id)):undefined;if(!mine||mine.length<2)return Promise.resolve(undefined);
+ const key=mine.join('|');
+ if(!groupFaces.has(key))groupFaces.set(key,(async()=>{
+  const members=lines.filter(r=>mine.includes(r.id)&&(r.confidence??0)>=75&&r.text.replace(/[^\p{L}\p{N}]/gu,'').length>=4).sort((a,b)=>b.text.length-a.text.length||a.top-b.top).slice(0,3);
+  if(members.length<2)return undefined;
+  const samples=members.flatMap(r=>{const s=samplePixels(raster,r,regions);return s?[s]:[];});if(samples.length<2)return undefined;
+  // The faces ranked first for all of them and for each one (a line's own
+  // best must be among those tried, or the group's pick fits it far worse).
+  const faces=textFaces(),ranked=[...(await rankOcrFonts(samples.map(s=>s.font),faces)).slice(0,3),...(await Promise.all(samples.map(s=>rankOcrFonts([s.font],faces)))).flatMap(r=>r.slice(0,2))].map(r=>r.family);
+  const families=[...new Set([...ranked,...WEB_FONTS?await webCandidates(samples,false):[]])];
+  // A family far behind the best so far on a line is not tried on the lines
+  // after it (twelve families on three long lines took a minute).
+  let best:{family:string;score:number}|undefined;const top=members.map(()=>-Infinity);
+  for(const family of families){
+   let sum=0,out=false;
+   for(const [i,m] of members.entries()){
+    const score=(await matchOcrAppearance(raster,m,regions,family,{autoFont:false,matchBlur,makeText,weights:false,own:true,floor:0}))?.score??0;
+    if(score<top[i]-.15){out=true;break;}sum+=score;if(score>top[i])top[i]=score;
+   }
+   if(!out&&(!best||sum/members.length>best.score))best={family,score:sum/members.length};
+  }
+  return best?.family;
+ })());
+ return groupFaces.get(key)!;
 }

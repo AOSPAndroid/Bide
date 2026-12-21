@@ -1,0 +1,8 @@
+# Emuru's model code was written for transformers 4.x (5.x fails to load it).
+transformers==4.46.3
+diffusers==0.31.0
+huggingface_hub<1
+accelerate
+safetensors
+pillow
+einops

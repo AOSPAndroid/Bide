@@ -85,7 +85,7 @@ async function editTilted(browser,url,photo,{from,to,line,reference}){
  const turn=await button(page,from).evaluate(b=>b.style.transform),angle=Number(turn.match(/rotate\((-?[\d.]+)deg\)/)?.[1]),truth=photo.lines[line];
  assert.ok(Math.abs(angle-truth.angle)<.5,`the field is drawn turned with its line (${turn}, line at ${truth.angle.toFixed(2)}°)`);
  const text=(await button(page,from).getAttribute('aria-label')).slice('Edit detected text: '.length);
- await button(page,from).click();
+ await button(page,from).press('Enter');
  // The letters dialog (a field without letter cells went straight to the font fallback).
  await page.getByLabel('New text').fill(text.replace(from,to),{timeout:10000});await page.getByRole('button',{name:'Apply'}).click();
  await page.getByText("Edited with the image's own letters",{exact:false}).waitFor({timeout:60000});

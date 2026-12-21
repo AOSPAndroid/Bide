@@ -32,6 +32,18 @@ const fontFiles=page=>page.evaluate(async()=>{const databases=await indexedDB.da
 async function indexOnPage(page){return page.evaluate(async()=>{const api=await import('/src/web-fonts.ts');if(!api.WEB_FONTS)throw new Error('Hosted builds must enable open font matching');const index=await api.fontIndex();if(!index)throw new Error('The actual hosted font index was not served');return {revision:index.revision,families:index.families,rows:index.rows,cell:index.cell,bytes:index.bin.length,chars:index.chars};});}
 function unchangedOutside(original,edited,box){assert.deepEqual([edited.w,edited.h],[original.w,original.h]);let outside=0;for(let y=0;y<original.h;y++)for(let x=0;x<original.w;x++){if(x>=box.x-8&&x<box.x+box.w+8&&y>=box.y-8&&y<box.y+box.h+8)continue;const i=(y*original.w+x)*4;if([0,1,2,3].some(k=>original.data[i+k]!==edited.data[i+k]))outside++;}assert.equal(outside,0,'the open-font edit changes no pixel outside its line');}
 
+// The letters-first edit: only the letters the line lacks are drawn, in the matched face. Undone afterwards,
+// then the line is set whole in that face (the explicit New font mode) for the export and restore checks.
+async function wholeLineInFont(page,line,wanted,family){
+ let mixed;for(let i=0;i<300&&!mixed;i++){mixed=await page.evaluate(async text=>(await (await import('/src/model.ts')).restoreLocal())?.pages[0].canvas.objects.find(o=>o.editedText===text),wanted);if(!mixed)await page.waitForTimeout(100);}
+ assert.ok(mixed,'the edit was saved');assert.equal(mixed.drawnFace?.family,family,'the missing letters are drawn in the matched, genuinely unbundled face');
+ assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','consent applies only to this edit');
+ await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await line.waitFor({timeout:60000});
+ const mode=async value=>{await page.evaluate(()=>{document.querySelector('.ocr-settings').open=true;});await page.getByLabel('Edit image text with').selectOption(value);await page.evaluate(()=>{document.querySelector('.ocr-settings').open=false;});};
+ await mode('font');await line.press('Enter');
+ await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:120000});await page.keyboard.press('Control+A');await page.keyboard.insertText(wanted);await page.keyboard.press('Escape');
+ await mode('letters');
+}
 test('hosted matching downloads the indexed face cold, exports its appearance and restores it without another font transfer',{timeout:900000},async()=>{
  const bytes=await readFile('tests/fixtures/fonts/BeVietnamPro-Bold.ttf'),server=await hosted();await server.listen();const browser=await chromium.launch(launch());
  try{
@@ -41,8 +53,8 @@ test('hosted matching downloads the indexed face cold, exports its appearance an
   await page.locator('input[type=file][accept*=".psd"]').setInputFiles({name:'open-font-poster.png',mimeType:'image/png',buffer:Buffer.from(original.png,'base64')});
   const target=page.getByRole('button',{name:'Edit detected text: Order 4417 ready',exact:true});await target.waitFor({timeout:240000});assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters');
   assert.equal(transfers.length,0,'opening a scan in original-letter mode does not download replacement faces');
-  const before=(await saved(page)).pages[0].canvas;await target.click();await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});assert.deepEqual((await saved(page)).pages[0].canvas,before);
-  await page.getByRole('button',{name:'Use a font for this edit',exact:true}).click();const object=await savedText(page,wanted);assert.equal(object.fontFamily,familyName,'the actual automatic shortlist selects the unbundled reference face');assert.match(String(object.fontWeight),/^(bold|700)$/,'the open face retains the source stroke weight');
+  const before=(await saved(page)).pages[0].canvas;await target.press('Enter');await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});assert.deepEqual((await saved(page)).pages[0].canvas,before);
+  await page.getByRole('button',{name:'Use a font for this edit',exact:true}).click();await wholeLineInFont(page,target,wanted,familyName);const object=await savedText(page,wanted);assert.equal(object.fontFamily,familyName,'the actual automatic shortlist selects the unbundled reference face');assert.match(String(object.fontWeight),/^(bold|700)$/,'the open face retains the source stroke weight');
   assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters');const requirement=object.extraFontRequired?.find(r=>r.family===familyName);assert.equal(requirement?.origin,'web');assert.ok(requirement.faces.every(face=>face.source.revision===index.revision&&face.source.sha256===face.sha256));
   await Promise.all(pending);for(const face of family.faces){const info=family.files[face.file],suffix=`/${index.revision}/${family.licence}/${family.slug}/${encodeURIComponent(face.file)}`,received=transfers.find(r=>r.url.endsWith(suffix));assert.ok(received,'a real pinned network response supplied '+face.file);assert.equal(received.status,200);assert.equal(received.bytes,info.bytes);assert.equal(received.sha256,info.sha256);}
   const output=rgba(await pngDownload(page)),source=rgba(Buffer.from(original.png,'base64')),expected=rgba(Buffer.from(reference.png,'base64')),box={x:Math.min(original.box.x,reference.box.x),y:Math.min(original.box.y,reference.box.y),w:Math.max(original.box.x+original.box.w,reference.box.x+reference.box.w)-Math.min(original.box.x,reference.box.x),h:Math.max(original.box.y+original.box.h,reference.box.y+reference.box.h)-Math.min(original.box.y,reference.box.y)};

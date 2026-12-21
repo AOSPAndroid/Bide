@@ -12,12 +12,12 @@
 // font = the explicit fallback. Writes tmp/edit-bench/results.json and crops.
 import {createServer} from 'vite';import {chromium} from 'playwright-core';import {writeFile,mkdir,rm} from 'node:fs/promises';
 import * as mupdf from 'mupdf';import {PDFDocument} from 'pdf-lib';
-const {templates,variants,cases}=await import(`../tests/edit-bench/${process.env.BENCH_DOCS??'docs'}.mjs`);
+const {templates,variants,cases,realFace={}}=await import(`../tests/edit-bench/${process.env.BENCH_DOCS??'docs'}.mjs`);
 import {ocrFields,cellErrors,verdict} from '../tests/edit-bench/score.mjs';
 import {replaceBenchmarkField} from '../tests/edit-bench/replace-field.mjs';
 
 const pick=(name)=>process.env[name]?.split(',').map(s=>s.trim()).filter(Boolean);
-const onlyCases=pick('BENCH_CASES'),modes=pick('BENCH_MODES')??['letters','font'],kinds=pick('BENCH_KINDS'),out=process.env.BENCH_OUT??'tmp/edit-bench';
+const onlyCases=pick('BENCH_CASES'),modes=pick('BENCH_MODES')??['letters','font','mixed'],kinds=pick('BENCH_KINDS'),out=process.env.BENCH_OUT??'tmp/edit-bench';
 const chosen=cases.filter(([t,v])=>!onlyCases||onlyCases.includes(`${t}/${v}`)||onlyCases.includes(t));
 await rm(out,{recursive:true,force:true});await mkdir(out,{recursive:true});
 // No file watching: a source file saved during a run must not reload the page under it.
@@ -38,7 +38,7 @@ try{
    const fields=await page.evaluate(dpr=>[...document.querySelectorAll('[data-f]')].map(e=>{
     const b=e.getBoundingClientRect(),node=e.firstChild,text=e.textContent,chars=[];
     if(node?.nodeType===3)for(let i=0;i<text.length;i++){const r=document.createRange();r.setStart(node,i);r.setEnd(node,i+1);const c=r.getBoundingClientRect();chars.push({i,ch:text[i],x0:c.left*dpr,x1:c.right*dpr});}
-    return {id:e.dataset.f,text,x:b.left*dpr,y:b.top*dpr,w:b.width*dpr,h:b.height*dpr,size:parseFloat(getComputedStyle(e).fontSize)*dpr,chars};
+    const cs=getComputedStyle(e);return {id:e.dataset.f,text,x:b.left*dpr,y:b.top*dpr,w:b.width*dpr,h:b.height*dpr,size:parseFloat(cs.fontSize)*dpr,chars,face:cs.fontFamily.split(',')[0].trim().replace(/^["']|["']$/g,''),weight:+cs.fontWeight||400,color:cs.color};
    }),dpr);
    const all=await page.evaluate(()=>document.body.innerText);
    const png=(await page.screenshot({clip:{x:0,y:0,width:tpl.width,height:tpl.height}})).toString('base64');
@@ -74,7 +74,9 @@ try{
   for(const fid of pick('BENCH_DUMP')??[]){const fd=original.fields.find(x=>x.id===fid),st=read.find(r=>r.id===fid),rg=regions.find(x=>x.id===st?.region);if(!fd)continue;
    console.log(`  ${fid} ${JSON.stringify(fd.text)} read ${JSON.stringify(rg?.text)} box ${[rg?.left,rg?.width].map(v=>v?.toFixed(1))}\n    true  ${fd.chars.map(c=>`${c.ch}[${c.x0.toFixed(1)},${c.x1.toFixed(1)}]`).join(' ')}\n    cells ${rg?.glyphs?.map(g=>`${g.ch}[${g.x0.toFixed(1)},${g.x1.toFixed(1)}]`).join(' ')}`);}
   const count=s=>read.filter(r=>r.status===s).length;
+  if(process.env.BENCH_BOXES)for(const fd of original.fields){const st=read.find(r=>r.id===fd.id),rg=regions.find(x=>x.id===st?.region);console.log('   box',fd.id,'true',[fd.x,fd.y,fd.w,fd.h].map(v=>Math.round(v)).join(','),'read',rg?[rg.left,rg.top,rg.width,rg.height].map(v=>Math.round(v)).join(','):'-',rg?.color,rg?.background,rg?.blur?.toFixed?.(2));}
   console.log(`\n${id}: ${opened.regions.length} regions in ${opened.seconds.toFixed(1)} s, font ${opened.font} · fields ${count('exact')} exact, ${count('merged')} merged, ${read.length-count('exact')-count('merged')} other${read.filter(r=>!['exact','merged'].includes(r.status)).map(r=>` [${r.id}: ${r.status} ${JSON.stringify(r.read)}]`).join('')}`);
+  if(process.env.BENCH_SHAPES){for(const r of await app.evaluate(async id=>(await import('/tests/edit-bench/bench.ts')).slants(id),id))console.log('   slant',r.slant.toFixed(3),r.text);const m=await app.evaluate(async id=>(await import('/tests/edit-bench/bench.ts')).shapes(id),id);const field=r=>read.find(x=>x.region===r.id)?.id??r.text.slice(0,8);console.log('   shapes',''.padEnd(8),m.map(r=>field(r).slice(0,5).padStart(6)).join(''));for(const r of m)console.log('   shapes',field(r).slice(0,8).padEnd(8),r.to.map(v=>v===undefined?'     -':v.toFixed(2).padStart(6)).join(''));}
   await mkdir(`${out}/${t}-${vn}`,{recursive:true});await writeFile(`${out}/${t}-${vn}/scan.png`,Buffer.from(original.pixels,'base64'));
   let n=0;
   for(const [fid,to,kind] of tpl.edits){
@@ -93,8 +95,17 @@ try{
    const reference=await scan(tpl,v,{...tpl.fields,[fid]:to}),after=reference.fields.find(x=>x.id===fid);
    const box={x:Math.min(field.x,after.x),y:Math.min(field.y,after.y),w:Math.max(field.x+field.w,after.x+after.w)-Math.min(field.x,after.x),h:Math.max(field.y+field.h,after.y+after.h)-Math.min(field.y,after.y)};
    for(const mode of modes){
+    // Mixed (own letters, missing ones drawn in the font) is what follows a refusal.
+    if(mode==='mixed'&&rec.letters&&rec.letters.outcome!=='refused')continue;
     let res;try{res=await app.evaluate(async([id,r,text,mode])=>(await import('/tests/edit-bench/bench.ts')).edit(id,r,text,mode),[id,region.id,text,mode]);}catch(e){res={outcome:'error',reason:e.message.split('\n')[0]};}
-    const m=rec[mode]={outcome:res.outcome,reason:res.reason,ms:Math.round(res.ms??0),info:res.info};
+    const m=rec[mode]={outcome:res.outcome,reason:res.reason,ms:Math.round(res.ms??0),info:res.info,drawn:res.drawn,whole:res.whole,fit:res.fit===undefined?undefined:+res.fit.toFixed(3)};
+    // Set in a font: the same family, the same weight, the same colour as the original?
+    if(res.info){
+     const real=realFace[field.face]??field.face,base=f=>String(f).replace(/ (ExtraLight|Light|Medium|SemiBold|ExtraBold|Black)$/,''),named=f=>({ExtraLight:200,Light:300,Medium:500,SemiBold:600,ExtraBold:800,Black:900})[String(f).split(' ').pop()];
+     const want=named(real)??field.weight,got=named(res.info.font)??(res.info.weight==='bold'||+res.info.weight>=600?700:400),kind=w=>w<=350?'light':w<=550?'regular':w<=750?'bold':'heavy';
+     const rgb=c=>{if(/^#[0-9a-f]{6}$/i.test(c))return [1,3,5].map(i=>parseInt(c.slice(i,i+2),16));const v=String(c).match(/\d+/g)?.map(Number);return v?.length>=3?v.slice(0,3):undefined;},a=rgb(field.color),b=rgb(res.info.fill);
+     m.same={family:base(res.info.font)===base(real),weight:kind(got)===kind(want),colour:a&&b?Math.max(...a.map((v,i)=>Math.abs(v-b[i]))):undefined,want:`${real} ${want}`,got:`${res.info.font} ${got}`};
+    }
     if(!res.data)continue;
     const edited=res.type==='application/pdf'?rasterize(res.data,original):res.data,type=res.type==='application/pdf'?'image/png':res.type;
     const crop=`${out}/${t}-${vn}/${String(n).padStart(2,'0')}-${fid}-${mode}.png`;
@@ -111,7 +122,7 @@ try{
     if(m.problems.length||process.env.BENCH_CROPS==='all')await writeFile(crop,Buffer.from(score.crop,'base64'));
    }
    const show=m=>!m?'':m.outcome==='refused'?`refused (${m.reason.slice(0,60)})`:m.outcome==='error'?`ERROR ${m.reason}`:`${m.problems.length?m.problems.join('+').toUpperCase():'ok'} [shift ${m.shift} mismatch ${m.mismatch} mass ${m.mass} core ${m.core} sharp ${m.sharp}${m.grain!==1?` grain ${m.grain}`:''}${m.outside?` outside ${m.outside}`:''}${m.info?` · ${m.info.font} ${m.info.weight} soft ${fix(m.info.soft??0)}`:''}]`;
-   console.log(`  ${fid} "${field.text}" → "${to}" (${kind})${state.status==='exact'?'':` {${state.status}}`}\n     letters: ${show(rec.letters)}${rec.font?`\n     font:    ${show(rec.font)}`:''}`);
+   console.log(`  ${fid} "${field.text}" → "${to}" (${kind})${state.status==='exact'?'':` {${state.status}}`}\n     letters: ${show(rec.letters)}${rec.font?`\n     font:    ${show(rec.font)}`:''}${rec.mixed?`\n     mixed:   ${rec.mixed.whole?'(whole line) ':`(drawn ${(rec.mixed.drawn??[]).join('')}) `}${show(rec.mixed)}`:''}`);
   }
   await app.evaluate(async id=>(await import('/tests/edit-bench/bench.ts')).close(id),id);
  }
@@ -139,9 +150,25 @@ for(const mode of modes){
  if(done.length)console.log(`\n=== ${mode}: ${done.length} edits made · no visible difference ${pct(done.filter(m=>!m.problems.length).length,done.length)} · median mismatch ${fix(median(done.map(m=>m.mismatch)))} · problems ${Object.entries(tally).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k} ${v}`).join(', ')||'none'} · median time ${Math.round(median(done.map(m=>m.ms)))} ms`);
 }
 // What the default flow gives: the letters edit, or after a refusal the font.
-if(modes.includes('letters')&&modes.includes('font')){
- const flow=records.filter(r=>r.letters).map(r=>r.letters.problems?{how:'letters',ok:!r.letters.problems.length}:r.font?.problems?{how:'font',ok:!r.font.problems.length}:{how:'none',ok:false});
- console.log(`\n=== Default flow over ${records.length} edits: clean with the page's letters ${flow.filter(f=>f.how==='letters'&&f.ok).length} · visible with letters ${flow.filter(f=>f.how==='letters'&&!f.ok).length} · refused then clean in a font ${flow.filter(f=>f.how==='font'&&f.ok).length} · refused then visible in a font ${flow.filter(f=>f.how==='font'&&!f.ok).length} · field not read ${records.filter(r=>r.unreadable).length}`);
+if(modes.includes('letters')&&(modes.includes('font')||modes.includes('mixed'))){
+ // After a refusal the app, asked for a font, keeps the line's letters and draws the missing ones ('mixed'); the whole line in the font otherwise.
+ const flow=records.filter(r=>r.letters).map(r=>r.letters.problems?{how:'letters',ok:!r.letters.problems.length}:r.mixed?.problems?{how:r.mixed.whole?'font':'mixed',ok:!r.mixed.problems.length}:r.font?.problems?{how:'font',ok:!r.font.problems.length}:{how:'none',ok:false});
+ const n=(how,ok)=>flow.filter(f=>f.how===how&&f.ok===ok).length;
+ console.log(`\n=== Default flow over ${records.length} edits: clean with the page's letters ${n('letters',true)} · visible with letters ${n('letters',false)} · refused, then own letters with the missing ones drawn in a font: clean ${n('mixed',true)} · visible ${n('mixed',false)} · refused, then the whole line in a font: clean ${n('font',true)} · visible ${n('font',false)} · field not read ${records.filter(r=>r.unreadable).length}`);
+ // The same edits both ways, where both were made: what drawing only the missing letters changes.
+ const both=records.filter(r=>r.mixed?.problems&&!r.mixed.whole&&r.font?.problems);
+ if(both.length)console.log(`=== Refused edits made both ways (${both.length}): no visible difference with only the missing letters drawn ${both.filter(r=>!r.mixed.problems.length).length} · with the whole line in a font ${both.filter(r=>!r.font.problems.length).length} · median mismatch ${fix(median(both.map(r=>r.mixed.mismatch)))} against ${fix(median(both.map(r=>r.font.mismatch)))}`);
 }
+
 await writeFile(`${out}/results.json`,JSON.stringify({ocr,cells,records},null,1));
+{const f=records.filter(r=>r.font?.same);if(f.length){const pct=n=>`${Math.round(100*n/f.length)}%`,col=f.map(r=>r.font.same.colour).filter(v=>v!==undefined).sort((a,b)=>a-b);
+ console.log(`\n=== Set in a font, against the original (${f.length} edits): same family ${pct(f.filter(r=>r.font.same.family).length)} · same weight ${pct(f.filter(r=>r.font.same.weight).length)} · colour off by a median of ${col[col.length>>1]??'-'} levels (${col.filter(v=>v>24).length} over 24)`);
+ const by={};for(const r of f){const k=r.doc;(by[k]??=[]).push(r);}
+ for(const [k,v] of Object.entries(by))console.log(`${k.padEnd(18)} family ${v.filter(r=>r.font.same.family).length}/${v.length} · weight ${v.filter(r=>r.font.same.weight).length}/${v.length} · colour ${Math.max(...v.map(r=>r.font.same.colour??0))} at worst${v.some(r=>!r.font.same.family)?' · got '+[...new Set(v.filter(r=>!r.font.same.family).map(r=>r.font.same.got))].join(', ')+' for '+v[0].font.same.want:''}`);}}
+// One face, one substitute: the families each face of a document was set in
+// (its lines edited one at a time, each from the document as opened).
+{const faces={};for(const r of records.filter(r=>r.font?.same)){const k=`${r.doc} · ${r.font.same.want}`;(faces[k]??=new Set()).add(String(r.font.same.got).replace(/ \d+$/,''));}
+ const many=Object.entries(faces).filter(([,v])=>v.size>1);
+ console.log(`\n=== One face, one substitute: ${Object.keys(faces).length-many.length} of ${Object.keys(faces).length} faces set in a single family`);
+ for(const [k,v] of many)console.log(`${k.padEnd(40)} ${[...v].join(', ')}`);}
 console.log(`\nDetails: ${out}/results.json · crops of visible edits (original, edit, reference): ${out}/<document>/`);

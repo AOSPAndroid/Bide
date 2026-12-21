@@ -13,6 +13,7 @@ release/
 public/office/runtime/
 
 public/ocr/
+public/ai/emuru/
 public/ai/models/
 public/ai/ort/
 tests/real/*

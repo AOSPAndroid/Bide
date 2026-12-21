@@ -14,7 +14,8 @@ import {estimateOcrBold,glyphInk,wordInk,classifyWordWeights,lineWeight} from '.
 import {darkenToInk,prepareOcrPixels,estimateLineHeight} from './ocr-image';
 import {ensureFont,ensureEmbeddedFont,ensureDocumentFonts} from './fonts';
 import {bundledFonts} from './font-catalog';
-import {matchedInkColor} from './ocr-appearance';
+import {matchedInkColor,alphaCoverage,blurCoverage,contrastCoverage,coverageEdgeWidth} from './ocr-appearance';
+import {busyBackground,flattenInk,inpaint} from './ink-flatten';
 import {weightFamilies} from './font-weights';
 import {rasterSearchWords} from './searchable-text';
 import {fallbackFont,fallbackCharSpacing,fitOcrText,type TextRegion} from './text-regions';
@@ -108,21 +109,70 @@ function aiOcrLabel(regions:TextRegion[]){
  const scripts=[...new Set(regions.map(r=>r.script).filter((s):s is OcrScript=>!!s))];
  return scripts.length?`AI OCR (${scripts.map(s=>scriptLabels[s]).join(' + ')})`:'AI OCR (Latin languages)';
 }
+// The page's own text painted out with the colour around each line.
+function paintOut(raster:HTMLCanvasElement,regions:TextRegion[],sx:number,sy:number){
+ const ctx=raster.getContext('2d',{willReadFrequently:true})!;
+ for(const r of regions){
+  const pad=Math.max(2,r.height*sy*.15),x=Math.floor(r.left*sx-pad),y=Math.floor(r.top*sy-pad),w=Math.ceil(r.width*sx+pad*2),h=Math.ceil(r.height*sy+pad*2);
+  const at=ctx.getImageData(Math.max(0,Math.min(raster.width-1,x-1)),Math.max(0,Math.min(raster.height-1,y+(h>>1))),1,1).data;
+  ctx.fillStyle=r.background||`rgb(${at[0]},${at[1]},${at[2]})`;ctx.fillRect(x,y,w,h);
+ }
+}
+// Whether what is left on the page looks like lines of letters: many small
+// marks of a letter's size (rules, frames and a logo are few, or long).
+// Counted on the page about 1000 px high, where 10 pt letters are 6-9 px.
+function drawnLettersLeft(raster:HTMLCanvasElement){
+ const k=Math.min(1,1000/raster.height),w=Math.max(1,Math.round(raster.width*k)),h=Math.max(1,Math.round(raster.height*k)),small=document.createElement('canvas');small.width=w;small.height=h;
+ const ctx=small.getContext('2d',{willReadFrequently:true})!;ctx.imageSmoothingQuality='high';ctx.drawImage(raster,0,0,w,h);
+ const d=ctx.getImageData(0,0,w,h).data,lum=new Uint8Array(w*h),hist=new Uint32Array(256);
+ for(let i=0;i<w*h;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;lum[i]=v;hist[v]++;}
+ let paper=0;for(let v=1;v<256;v++)if(hist[v]>hist[paper])paper=v;
+ const ink=new Uint8Array(w*h);for(let i=0;i<w*h;i++)ink[i]=Math.abs(lum[i]-paper)>48?1:0;
+ let letters=0;const stack:number[]=[];
+ for(let i=0;i<w*h;i++){
+  if(ink[i]!==1)continue;let x0=w,x1=0,y0=h,y1=0,n=0;stack.push(i);ink[i]=2;
+  while(stack.length){const j=stack.pop()!,x=j%w,y=(j/w)|0;n++;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;const q=ny*w+nx;if(ink[q]===1){ink[q]=2;stack.push(q);}}}
+  const bw=x1-x0+1,bh=y1-y0+1;if(bh>=4&&bh<=40&&bw>=2&&bw<=60&&n>=6)letters++;
+ }
+ return letters>=24;
+}
+let scannedDocument='';
 export async function scanPageText(p:Page,c:Canvas,{signal,grouping,thorough,languages,engine='tesseract',aiSharpen=false,script='auto',accurate=false,onStatus,onRegions}:{signal:AbortSignal;grouping:OcrGrouping;thorough:boolean;languages:string[];engine?:'tesseract'|'paddle';aiSharpen?:boolean;script?:OcrScript|'auto';accurate?:boolean;onStatus:(status:string)=>void;onRegions?:(regions:TextRegion[])=>void}):Promise<{regions:TextRegion[];all?:TextRegion[];status:string;suggestedFont?:string}>{
+ // Another document: the faces matched on the last one no longer apply.
+ {const key=p.source??p.id;if(key!==scannedDocument){scannedDocument=key;try{(await import('./browser/ocr-appearance')).forgetPageFaces();}catch{}}}
  onStatus('Detecting text…');
- let ocrLayer=false;
- if(p.source){const detected=await detectPdfText(p.source,p.index);signal.throwIfAborted();ocrLayer=!!detected.ocrLayer;if(detected.regions.length)return {regions:detected.regions,status:`${detected.regions.length} editable text regions${detected.skipped?' · rotated text kept unchanged':''}`};}
- onStatus(ocrLayer?'Scanned page: reading the image (its own text layer is invisible)…':'Recognizing image text locally…');
- let raster=await ocrRaster(p,c);signal.throwIfAborted();
+ let ocrLayer=false,pdfText:TextRegion[]=[],pdfStatus='',raster:HTMLCanvasElement|undefined;
+ if(p.source){
+  const detected=await detectPdfText(p.source,p.index);signal.throwIfAborted();ocrLayer=!!detected.ocrLayer;
+  if(detected.regions.length){
+   // A page can hold its text twice over: some lines as text, the rest drawn
+   // as shapes or inside a picture (Word exports a font it may not embed as
+   // outlines: a 14-page brochure came out with its page numbers as its only
+   // text). Those letters are read from the page with its own text painted out.
+   pdfText=detected.regions;pdfStatus=`${pdfText.length} editable text regions${detected.skipped?' · rotated text kept unchanged':''}`;
+   raster=await ocrRaster(p,c);signal.throwIfAborted();paintOut(raster,pdfText,raster.width/p.width,raster.height/p.height);
+   if(!drawnLettersLeft(raster))return {regions:pdfText,status:pdfStatus};
+  }
+ }
+ onStatus(pdfText.length?'Reading the letters drawn on this page (not stored as text)…':ocrLayer?'Scanned page: reading the image (its own text layer is invisible)…':'Recognizing image text locally…');
+ raster??=await ocrRaster(p,c);signal.throwIfAborted();
  // AI sharpening (Real-ESRGAN, 2x) only pays off for small or soft text; it is
  // skipped for large rasters, where it would take minutes on a CPU.
  if(aiSharpen&&raster.width*raster.height<=2.5e6){
   const probe=raster.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,raster.width,raster.height);prepareOcrPixels(probe);const line=estimateLineHeight(probe);
   if(line!==undefined&&line<20){const {upscaleCanvas}=await import('./browser/ai-tools');raster=await upscaleCanvas(raster,2,f=>onStatus(`Sharpening with AI… ${Math.round(f*100)}%`),signal);}
  }
- const {recognizeImage}=await import('./browser/ocr');const detected=await recognizeImage(raster,{signal,grouping,thorough,languages,engine,script,accurate,onProgress:(fraction,label)=>onStatus(`${label}… ${Math.round(fraction*100)}%`)});signal.throwIfAborted();
+ const {recognizeImage}=await import('./browser/ocr');let detected=await recognizeImage(raster,{signal,grouping,thorough,languages,engine,script,accurate,onProgress:(fraction,label)=>onStatus(`${label}… ${Math.round(fraction*100)}%`)});signal.throwIfAborted();
+ // Look-alike characters (0 and O, 1 and l…) settled by drawing them in the line's own face (ocr-redraw.ts).
+ try{detected=await (await import('./browser/ocr-redraw')).redrawCheck(raster,detected);}catch{}signal.throwIfAborted();
  const layers=c.getObjects().map(o=>({recognizedKey:(o as Tagged).recognizedKey,bounds:o.getBoundingRect()}));
  const all=scaleRegions(detected,p.width/raster.width,p.height/raster.height),regions=markDoubts(unconvertedRegions(all,layers),{ai:engine==='paddle'});
+ if(pdfText.length){
+  if(!regions.length)return {regions:pdfText,status:pdfStatus};
+  onRegions?.([...pdfText,...regions]);let font:string|undefined;try{font=await suggestFont(raster,detected);}catch{}signal.throwIfAborted();
+  return {regions:[...pdfText,...regions],all,suggestedFont:font,status:`${pdfStatus} · ${regions.length} more read from drawn letters`+(font?` · closest font: ${font}`:'')};
+ }
  let suggestedFont:string|undefined;
  // The fields can be tapped while the font is matched (1.5 to 3 s).
  if(regions.length){onRegions?.(regions);onStatus(`${regions.length} OCR regions · matching the font…`);try{suggestedFont=await suggestFont(raster,detected);}catch{}signal.throwIfAborted();}
@@ -154,14 +204,28 @@ export function fitOneLine(text:Textbox){
  // second line, which the edit then cut off. Widen until it is one line.
  for(let i=0;i<40&&text.textLines.length>1;i++){w+=Math.max(1,text.fontSize*.1);text.set({width:w});text.initDimensions();}
 }
+// A scanned line's wide gaps kept when it is set in a font: "REF 5521-0934
+// COLIS 1/2" printed with two spaces before COLIS was laid out with one, its
+// letters stretched across the line to make up for it. A gap about N times
+// the line's narrowest word space (N of 2 or more) becomes N spaces, in the
+// text as read and in an edit of it that keeps the same number of words.
+export function spacedText(region:TextRegion,text=region.text){
+ if(region.kind!=='ocr'||!region.glyphs)return text;
+ const cells=lineCells(region.text,region.glyphs);if(!cells)return text;
+ const gaps=cells.filter(c=>c.space).map(c=>c.x1-c.x0);if(gaps.length<2)return text;
+ const base=Math.min(...gaps);if(!(base>=region.height*.12))return text;
+ const counts=gaps.map(g=>g>1.7*base?Math.min(8,Math.round(g/base)):1);if(counts.every(n=>n===1))return text;
+ const parts=text.split(' ');if(parts.length!==counts.length+1)return text;
+ return parts.map((w,i)=>i?' '.repeat(counts[i-1])+w:w).join('');
+}
 // Editable text positioned so its first baseline matches the detected text.
 // matchBlur gives OCR text the measured softness of the original letters.
 // A tilted line's text is turned with it, unless `level` (for fitting in its frame).
-export async function detectedTextbox(region:TextRegion,{ocrFont,ocrStyle,matchBlur=false,pageInk,level=false}:{ocrFont:string;ocrStyle:string;matchBlur?:boolean;pageInk?:PageInk;level?:boolean}){
+export async function detectedTextbox(region:TextRegion,{ocrFont,ocrStyle,matchBlur=false,pageInk,level=false,slanted}:{ocrFont:string;ocrStyle:string;matchBlur?:boolean;pageInk?:PageInk;level?:boolean;slanted?:boolean}){
  let family=region.kind==='ocr'?ocrFont:fallbackFont(region.fontName,bundledFonts.map(f=>f.family)),embedded=false;
  if(region.fontData&&region.fontId){try{await ensureEmbeddedFont(region.fontId,region.fontData);family=region.fontId;embedded=true;}catch{}}
  await ensureFont(family);
- const italic=region.kind==='ocr'?ocrStyle.includes('italic'):region.italic,words=region.words;
+ const italic=region.kind==='ocr'?slanted??ocrStyle.includes('italic'):region.italic,words=region.words;
  // Auto weight is estimated per word so mixed bold/regular lines keep both.
  const auto=region.kind==='ocr'&&ocrStyle==='auto',measurable=(t:string)=>/[\p{L}\p{N}\p{Sc}%&@#]/u.test(t);
  const inks=new Map<object,ReturnType<typeof wordInk>|undefined>(),inkOf=(w:{text:string;inkMass?:number;width?:number})=>{if(!measurable(w.text)||!w.inkMass||!w.width)return undefined;if(!inks.has(w)){const regular=glyphInk(w.text,family,'normal'),heavy=glyphInk(w.text,family,'bold');inks.set(w,regular&&heavy?wordInk(w.text,w.inkMass,w.width,regular,heavy):undefined);}return inks.get(w);};
@@ -190,17 +254,19 @@ export async function detectedTextbox(region:TextRegion,{ocrFont,ocrStyle,matchB
  // A face that is a weight of its own (Raleway Light, Nunito ExtraBold) is never made bold on top.
  if(weightFamilies.has(family)){weights=undefined;bold=false;}
  let size=region.size,ocrAscent=region.height,charSpacing=region.kind==='pdf'&&!embedded?fallbackCharSpacing(family):0,boxWidth=Math.max(region.width+4,20);
+ // (Not on a line with words in two weights: their ranges are character offsets in the text as read.)
+ const shown=weights?.ranges.length?region.text:spacedText(region);
  if(region.kind==='ocr'){
   const measure=document.createElement('canvas');measure.width=measure.height=0;
-  const ctx=measure.getContext('2d')!,font=(b:boolean)=>`${italic?'italic ':''}${b?'bold ':''}100px "${family}"`;ctx.font=font(bold);const metrics=ctx.measureText(region.text);
+  const ctx=measure.getContext('2d')!,font=(b:boolean)=>`${italic?'italic ':''}${b?'bold ':''}100px "${family}"`;ctx.font=font(bold);const metrics=ctx.measureText(shown);
   // Ink width (not advance), to compare with the original's inked extent.
   let width=metrics.actualBoundingBoxLeft+metrics.actualBoundingBoxRight;
   if(weights?.ranges.length){width=0;let offset=0;for(const w of words!){const own=weights.ranges.find(r=>offset>=r.start&&offset<r.end);ctx.font=font(own?own.bold:bold);width+=ctx.measureText(w.text).width;offset+=Array.from(w.text).length+1;}ctx.font=font(bold);width+=ctx.measureText(' ').width*(words!.length-1)-(metrics.width-(metrics.actualBoundingBoxLeft+metrics.actualBoundingBoxRight));}
-  const fit=fitOcrText(region,{width,actualBoundingBoxAscent:metrics.actualBoundingBoxAscent,actualBoundingBoxDescent:metrics.actualBoundingBoxDescent},Array.from(region.text).length);size=fit.size;ocrAscent=fit.ascent;charSpacing=fit.charSpacing;
+  const fit=fitOcrText(region,{width,actualBoundingBoxAscent:metrics.actualBoundingBoxAscent,actualBoundingBoxDescent:metrics.actualBoundingBoxDescent},Array.from(shown).length);size=fit.size;ocrAscent=fit.ascent;charSpacing=fit.charSpacing;
   // Box wide enough for the fitted line, so Fabric never wraps it.
-  boxWidth=Math.max(boxWidth,width*size/100+(Array.from(region.text).length-1)*charSpacing*size/1000+6);
+  boxWidth=Math.max(boxWidth,width*size/100+(Array.from(shown).length-1)*charSpacing*size/1000+6);
  }
- const text=Object.assign(new Textbox(region.text,{left:region.left,top:region.top,width:boxWidth,fontSize:size,charSpacing,fontFamily:family,fontWeight:embedded?'normal':bold?'bold':'normal',fontStyle:embedded?'normal':italic?'italic':'normal',fill:region.kind==='ocr'?darkenToInk(region.color,region.background,inkLevel):region.color,lineHeight:1,splitByGrapheme:true,objectCaching:false}),{id:uid(),name:region.text.slice(0,40),pdfOriginalFont:region.fontName,pdfFontData:embedded?region.fontData:undefined,pdfFontFallback:fallbackFont(region.fontName),pdfFontBold:bold,pdfFontItalic:italic,recognizedKey:recognitionKey(region),...(region.kind==='ocr'?{ocrOriginalBounds:originalFieldBounds(region)}:{})});
+ const text=Object.assign(new Textbox(shown,{left:region.left,top:region.top,width:boxWidth,fontSize:size,charSpacing,fontFamily:family,fontWeight:embedded?'normal':bold?'bold':'normal',fontStyle:embedded?'normal':italic?'italic':'normal',fill:region.kind==='ocr'?darkenToInk(region.color,region.background,inkLevel):region.color,lineHeight:1,splitByGrapheme:true,objectCaching:false}),{id:uid(),name:region.text.slice(0,40),pdfOriginalFont:region.fontName,pdfFontData:embedded?region.fontData:undefined,pdfFontFallback:fallbackFont(region.fontName),pdfFontBold:bold,pdfFontItalic:italic,recognizedKey:recognitionKey(region),...(region.kind==='ocr'?{ocrOriginalBounds:originalFieldBounds(region)}:{})});
  for(const r of weights?.ranges??[])text.setSelectionStyles({fontWeight:r.bold?'bold':'normal'},r.start,r.end);
  fitOneLine(text);
  if(matchBlur&&region.kind==='ocr'&&(region.blur??0)>=.3)Object.assign(text,{textSoftness:clampTextSoftness(region.blur!)});
@@ -215,12 +281,38 @@ export async function detectedTextbox(region:TextRegion,{ocrFont,ocrStyle,matchB
  return {text,embedded};
 }
 
+// How far the strokes of a line lean: the horizontal shear per pixel of
+// height (0 upright, about 0.2 for an italic at 12 degrees) at which its
+// columns of ink are sharpest (stems stand up, the gaps between letters open).
+const SLANTED=.1;
+export function lineSlant(raster:HTMLCanvasElement,region:{left:number;top:number;width:number;height:number;background?:string}){
+ const x=Math.max(0,Math.floor(region.left)-2),y=Math.max(0,Math.floor(region.top)),w=Math.min(raster.width-x,Math.ceil(region.width)+4),h=Math.min(raster.height-y,Math.ceil(region.height));if(w<8||h<6)return 0;
+ const ctx=raster.getContext('2d',{willReadFrequently:true})!,cover=contrastCoverage(ctx.getImageData(x,y,w,h).data,w,h,paperOf(ctx,region)).data;
+ let best=0,top=-1,upright=0;
+ for(let n=-4;n<=14;n++){
+  const sh=n*.025,cols=new Float32Array(w+h+2);
+  // Sheared back by sh: a pixel `up` rows above the bottom moves left by sh*up.
+  for(let r=0;r<h;r++){const shift=-sh*(h-1-r)+h*.4;for(let c=0;c<w;c++){const v=cover[r*w+c];if(!v)continue;const at=c+shift,i=Math.floor(at),f=at-i;if(i>=0&&i+1<cols.length){cols[i]+=v*(1-f);cols[i+1]+=v*f;}}}
+  let sq=0;for(const v of cols)sq+=v*v;
+  if(n===0)upright=sq;if(sq>top){top=sq;best=sh;}
+ }
+ // (Upright unless leaning is clearly sharper.)
+ if(upright>=top*.97)return 0;
+ return best;
+}
+// (Benchmark) how unlike each pair of lines' letters are, on the page as opened.
+export async function pageShapeDistances(c:Canvas,p:Page,regions:TextRegion[]){
+ const {lineShapes,shapeDistance}=await import('./browser/ocr-appearance'),raster=await pageComposite(c,p),lines=regions.filter(r=>r.kind==='ocr'&&r.glyphs&&!r.angle);
+ const shapes=lines.map(r=>lineShapes(raster,r,regions));
+ return lines.map((r,i)=>({id:r.id,text:r.text,to:lines.map((o,j)=>j===i?undefined:shapeDistance(shapes[i],shapes[j])?.distance)}));
+}
+
 export async function matchedDetectedTextbox(region:TextRegion,c:Canvas,p:Page,regions:TextRegion[],options:{ocrFont:string;ocrStyle:string;matchBlur:boolean;autoFont:boolean;appearanceRegions?:TextRegion[]}){
  if(region.kind!=='ocr')return detectedTextbox(region,options);
  const all=regions.length?regions:[region],inkCache=new Map<string,Promise<PageInk|undefined>>();
  const ink=(family:string)=>{if(!inkCache.has(family))inkCache.set(family,options.ocrStyle==='auto'?pageInkLevel(all,family):Promise.resolve(undefined));return inkCache.get(family)!;};
  const makeText=async(r:TextRegion,family:string)=>(await detectedTextbox(r,{...options,ocrFont:family,matchBlur:false,pageInk:await ink(family),level:true})).text;
- const {matchOcrAppearance,applyOcrAppearance,matchOcrSoftness,matchOcrInk}=await import('./browser/ocr-appearance');
+ const {matchOcrAppearance,applyOcrAppearance,matchOcrSoftness,matchOcrInk,SURE_FACE}=await import('./browser/ocr-appearance');
  // A PDF page's units are points (72 dpi): scanned letters are a few pixels
  // at that scale, where the font ranking, size, place and softness all came
  // out coarse (a bold Arial total set in Inter, text a third of a point off,
@@ -231,25 +323,47 @@ export async function matchedDetectedTextbox(region:TextRegion,c:Canvas,p:Page,r
  const pdf=!!p.source,f=frameOf(region),fill=region.background||'#ffffff',regionsAll=framed(f,options.appearanceRegions??all,true);
  const native=pdf?await pdfScanScale(p.source!,p.index):undefined,k=pdf?native!==undefined&&native<=letterRasterScale(p.width,p.height,true)?native:Math.max(1,Math.min(4,32/Math.max(1,region.height),Math.sqrt(16e6/(p.width*p.height)))):1;
  const source=pdf?await previewCanvas(p.source!,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k)):await pageComposite(c,p);
- let raster:HTMLCanvasElement|undefined;
+ let truth:HTMLCanvasElement|undefined,flat:HTMLCanvasElement|undefined;
  try{
- raster=levelRaster(source,f,k,fill);
- if(raster!==source)source.width=source.height=0;
+ truth=levelRaster(source,f,k,fill);
+ if(truth!==source)source.width=source.height=0;
  const fine=(list:TextRegion[])=>k===1?list:scaleRegions(list,k,k),fineRegion=fine([region])[0],fineAll=fine(regionsAll);
+ // Over a drawing the faces are compared with the line as on plain paper.
+ const {raster}=measuredRaster(truth,fineRegion,fineAll);flat=raster;
  const fitted=await matchOcrAppearance(raster,fineRegion,fineAll,options.ocrFont,{autoFont:options.autoFont,matchBlur:options.matchBlur,makeText,weights:options.ocrStyle==='auto',alike:alikeLines(raster,fineAll,fineRegion)});
  if(!fitted)return detectedTextbox(region,{...options,pageInk:await ink(options.ocrFont)});
- const text=await makeText(region,fitted.family);applyOcrAppearance(text,region,{...fitted,dx:fitted.dx/k,dy:fitted.dy/k,softness:fitted.softness/k});
+ // Italics. A line whose strokes lean (lineSlant) is fitted again in the
+ // face's italic (or the face slanted, when it has none) and set in it when
+ // that fits its letters better: an oblique line set upright misses every stem.
+ let made=fitted,makeMine=makeText;
+ if(options.ocrStyle==='auto'&&lineSlant(raster,fineRegion)>=SLANTED){
+  const makeItalic=async(r:TextRegion,family:string)=>(await detectedTextbox(r,{...options,ocrFont:family,matchBlur:false,pageInk:await ink(family),level:true,slanted:r.id===region.id})).text;
+  const leaning=await matchOcrAppearance(raster,fineRegion,fineAll,fitted.family,{autoFont:false,matchBlur:options.matchBlur,makeText:makeItalic,own:true,floor:0});
+  const upright=await matchOcrAppearance(raster,fineRegion,fineAll,fitted.family,{autoFont:false,matchBlur:options.matchBlur,makeText,own:true,floor:0,weights:false});
+  if(leaning&&leaning.score>(upright?.score??fitted.score)+.02){made=leaning;makeMine=makeItalic;}
+ }
+ const text=await makeMine(region,made.family);applyOcrAppearance(text,region,{...made,dx:made.dx/k,dy:made.dy/k,softness:made.softness/k});
+ // A face that is not the page's own fits its shapes better blurred, and the
+ // fit took that blur on crisp letters (a sharp Helvetica-like line set in
+ // Liberation Sans at softness 0.6): there the softness is the one whose edges
+ // are as wide as the line's own, never more than the fit's.
+ if(!pdf&&options.matchBlur&&made.score<SURE_FACE&&(text.textSoftness??0)>0){
+  const fittedSoftness=text.textSoftness??0;text.textSoftness=Math.min(fittedSoftness,matchOcrSoftness(raster,region,regionsAll,text,k));text.initDimensions();
+  // The colour was measured at the fit's blur: crisper strokes reach more of
+  // their ink, and kept that colour too dark (#202124 letters set #101115).
+  if(text.textSoftness<fittedSoftness){const gain=matchOcrInk(raster,region,regionsAll,text,k);if(gain!==undefined)text.set({fill:made.ink&&made.inkGain!==undefined&&gain<=made.inkGain&&made.inkGain-gain<=.08?made.ink:matchedInkColor(region.color,region.background||'#ffffff',gain)});}
+ }
  if(pdf){
   // The shape fit settles on a crisper softness than a soft scan has, and ink
   // measured against it came out pale (grey #555 lines set 18% too light):
   // softness by edge width, then the line's own ink at that softness.
   if(options.matchBlur){text.textSoftness=matchOcrSoftness(raster,region,regionsAll,text,k);text.initDimensions();}
-  const gain=matchOcrInk(raster,region,regionsAll,text,k);if(gain!==undefined)text.set({fill:matchedInkColor(region.color,region.background||'#ffffff',gain)});
+  const gain=matchOcrInk(raster,region,regionsAll,text,k);if(gain!==undefined)text.set({fill:made.ink&&made.inkGain!==undefined&&gain<=made.inkGain&&made.inkGain-gain<=.08?made.ink:matchedInkColor(region.color,region.background||'#ffffff',gain)});
   // Exported as it was fitted: pixels at this scale, not vector text over the scan.
   text.rasterScale=k;
  }
- return {text:turnLayer(text,region),embedded:false};
- }finally{source.width=source.height=0;if(raster&&raster!==source)raster.width=raster.height=0;}
+ return {text:turnLayer(text,region),embedded:false,score:made.score};
+ }finally{for(const canvas of new Set([source,truth,flat]))if(canvas)canvas.width=canvas.height=0;}
 }
 
 // Hide the original OCR text by clearing, repairing or patching the area under
@@ -355,6 +469,8 @@ function sameInk(region:TextRegion,page:PageInk|undefined){return page?.ink!==un
 // size. Returns undefined when a letter cannot be found (use font text then).
 // Other pages a missing letter may be borrowed from (rendered only when needed).
 export type LetterSource={page:Page;regions:TextRegion[]};
+// The AI letters hook: the line cut from the page, the characters it lacks and the whole new text -> a drawing of them and its read regions.
+export type AiLetters=(style:HTMLCanvasElement,lacking:string[],wanted:string)=>Promise<{raster:HTMLCanvasElement;regions:TextRegion[]}|undefined>;
 
 // Ink per row over a region's box in a raster (page units), for line metrics.
 function rowInk(raster:HTMLCanvasElement,r:{left:number;top:number;width:number;height:number;background?:string}){
@@ -381,9 +497,11 @@ const scaledRegion=(r:TextRegion,k:number):TextRegion=>k===1?r:{...r,left:r.left
 
 // Glyphs of `regions` whose x-height matches (within 12%), each with its line's
 // baseline, so letters from lines with or without descenders line up.
-function letterLibrary(raster:HTMLCanvasElement,regions:TextRegion[],xHeight:number,exclude:TextRegion,page?:string):LibraryGlyph[]{
+// `xHeight` undefined: letters drawn for this line at its scale (AI letters), not checked against its x-height,
+// which a line of capitals does not have (its lowercase letters are smaller than its capitals).
+function letterLibrary(raster:HTMLCanvasElement,regions:TextRegion[],xHeight:number|undefined,exclude:TextRegion,page?:string):LibraryGlyph[]{
  return regions.filter(r=>r!==exclude&&r.kind==='ocr'&&r.glyphs).flatMap(r=>{
-  const {rows,y0}=rowInk(raster,r),m=lineMetrics(rows);if(!m||Math.abs(m.xHeight-xHeight)>Math.max(1,xHeight*.12))return [];
+  const {rows,y0}=rowInk(raster,r),m=lineMetrics(rows);if(!m||xHeight!==undefined&&Math.abs(m.xHeight-xHeight)>Math.max(1,xHeight*.12))return [];
   const own=lineCells(r.text,r.glyphs!);return own?own.filter(g=>!g.space&&g.ch!==UNREAD).map(g=>({...g,y0:r.top,y1:r.top+r.height,source:r.id,baseline:y0+m.baseline,page})):[];
  });
 }
@@ -402,7 +520,7 @@ function inkMiddles(ctx:CanvasRenderingContext2D,r:{top:number;height:number},pa
 // A line is right-aligned when its right edge lines up with other lines of
 // its column (amounts in a table) more than its left edge does; a tie goes
 // right for amounts. Boxes are trimmed to ink, hence the tolerance.
-function rightAligned(region:TextRegion,others:TextRegion[]){
+export function rightAligned(region:TextRegion,others:TextRegion[]){
  const tol=Math.max(2,region.height*.08),right=region.left+region.width,column=others.filter(o=>Math.min(o.top+o.height,region.top+region.height)-Math.max(o.top,region.top)<.5*Math.min(o.height,region.height));
  const rights=column.filter(o=>Math.abs(o.left+o.width-right)<tol).length,lefts=column.filter(o=>Math.abs(o.left-region.left)<tol).length;
  const digits=region.text.replace(/\D/g,'').length,letters=region.text.replace(/[^\p{L}]/gu,'').length;
@@ -525,7 +643,97 @@ export function letterEditBlocker(region:TextRegion,next:string){
  if(missing.length)return `${missing.length===1?'':'the characters '}${missing.join(', ')} ${missing.length===1?'does':'do'} not appear in this line, nor in another line of the page verified to be in the same lettering.`;
  return 'this line could not be measured precisely enough to rebuild it.';
 }
-export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[]){
+// The raster a line is measured on. Over a drawing (a ribbon, a photo:
+// ink-flatten.ts) a copy where each line stands on plain paper in its own
+// colours; the raster itself elsewhere. `band`: this line's box grown by
+// that many pixels, flattened across the page's width (an edit may lengthen it).
+const hexColour=/^#[0-9a-f]{6}$/i;
+function measuredRaster(truth:HTMLCanvasElement,region:TextRegion,others:TextRegion[],band=0):{raster:HTMLCanvasElement;busy:boolean}{
+ if(!hexColour.test(region.color)||!hexColour.test(region.background||'#ffffff'))return {raster:truth,busy:false};
+ const g=truth.getContext('2d',{willReadFrequently:true})!,W=truth.width,H=truth.height;
+ const box=(r:TextRegion,px:number,py:number)=>{const x=Math.max(0,Math.floor(r.left-px)),y=Math.max(0,Math.floor(r.top-py));return {x,y,w:Math.max(1,Math.min(W,Math.ceil(r.left+r.width+px))-x),h:Math.max(1,Math.min(H,Math.ceil(r.top+r.height+py))-y)};};
+ const own=box(region,2,2);if(!busyBackground(g.getImageData(own.x,own.y,own.w,own.h).data,own.w,own.h,hexRgb(region.color),hexRgb(region.background||'#ffffff')))return {raster:truth,busy:false};
+ const raster=document.createElement('canvas');raster.width=W;raster.height=H;const out=raster.getContext('2d',{willReadFrequently:true})!;out.drawImage(truth,0,0);
+ const flat=(r:TextRegion,b:{x:number;y:number;w:number;h:number})=>{if(!hexColour.test(r.color)||!hexColour.test(r.background||'#ffffff'))return;const f=flattenInk(g.getImageData(b.x,b.y,b.w,b.h).data,b.w,b.h,hexRgb(r.color),hexRgb(r.background||'#ffffff'),Math.max(2,Math.min(5,Math.round(r.height*.08))));out.putImageData(new ImageData(f.flat,b.w,b.h),b.x,b.y);};
+ if(band>0)flat(region,{x:0,y:Math.max(0,Math.floor(region.top-band)),w:W,h:Math.max(1,Math.min(H,Math.ceil(region.top+region.height+band))-Math.max(0,Math.floor(region.top-band)))});
+ const pad=(r:TextRegion)=>Math.max(3,Math.round(r.height*.3));
+ for(const r of others)if(r.id!==region.id&&r.kind==='ocr')flat(r,box(r,pad(r),band>0?2:pad(r)));
+ if(!band)flat(region,box(region,pad(region),pad(region)));
+ return {raster,busy:true};
+}
+
+// The face a line was matched with (matchedDetectedTextbox), to draw the
+// letters an edit needs and the page does not have. Sizes in page units.
+export type LetterFace={family:string;weight:string|number;style:string;size:number;fill:string;softness:number;charSpacing?:number;scaleX?:number;score?:number;draw?:boolean};
+// (`scaleX`: the face drawn that much wider, to the page's letters' proportions.)
+// Where the ink of each character of `text` starts and ends when set in
+// `face`, `k` raster pixels per page unit (none for a space): the face's own
+// advances, kerning and letter spacing.
+function faceRuler(text:string,face:LetterFace,k:number){
+ const up=4,px=face.size*k,g=document.createElement('canvas').getContext('2d')!;g.font=`${face.style} ${face.weight} ${px*up}px "${face.family}"`;
+ const chars=Array.from(text),spacing=(face.charSpacing??0)/1000*px;let prefix='';
+ const sx=face.scaleX??1;
+ return chars.map((ch,j)=>{
+  prefix+=ch;if(/\s/.test(ch))return undefined;
+  const m=g.measureText(ch),pen=(g.measureText(prefix).width-m.width)/up+j*spacing;
+  return m.actualBoundingBoxLeft+m.actualBoundingBoxRight>0?{i0:(pen-m.actualBoundingBoxLeft/up)*sx,i1:(pen+m.actualBoundingBoxRight/up)*sx}:undefined;
+ });
+}
+// Characters drawn in `face` at `k` raster pixels per page unit over `paper`,
+// side by side on a strip, as letters to lend: each with its ink, its
+// baseline and the blank the face gives it on each side. Drawn four times
+// finer and reduced, softened by the line's own softness (computed, not the
+// canvas blur filter, which some browsers lack).
+function drawnLetters(chars:string[],face:LetterFace,k:number,paper:number[],page:string):{raster:HTMLCanvasElement;glyphs:LibraryGlyph[]}|undefined{
+ const px=face.size*k,sigma=Math.max(0,face.softness)*k,pad=Math.ceil(sigma*3)+4,up=4,font=`${face.style} ${face.weight} ${px*up}px "${face.family}"`;
+ const measure=document.createElement('canvas').getContext('2d')!;measure.font=font;
+ const sx=face.scaleX??1,boxes=chars.map(ch=>{const m=measure.measureText(ch);return {ch,advance:m.width/up*sx,left:m.actualBoundingBoxLeft/up*sx,right:m.actualBoundingBoxRight/up*sx};}).filter(b=>b.right+b.left>0);
+ if(boxes.length!==chars.length||!/^#[0-9a-f]{6}$/i.test(face.fill))return undefined;
+ const base=Math.ceil(px*1.25)+pad,height=base+Math.ceil(px*.45)+pad;let x=pad;
+ const cells=boxes.map(b=>{const w=Math.ceil(b.left+b.right)+2*pad,cell={...b,x0:x,x1:x+w,pen:x+pad+b.left};x+=w+pad;return cell;}),width=x;
+ if(width*up>16000||height*up>4000)return undefined;
+ const hi=document.createElement('canvas');hi.width=width*up;hi.height=height*up;const g=hi.getContext('2d',{willReadFrequently:true})!;g.font=font;g.fillStyle='#000';g.textBaseline='alphabetic';
+ for(const cell of cells){g.setTransform(sx,0,0,1,cell.pen*up,0);g.fillText(cell.ch,0,base*up);}g.setTransform(1,0,0,1,0,0);
+ const soft=blurCoverage(alphaCoverage(g.getImageData(0,0,hi.width,hi.height).data,hi.width,hi.height),sigma*up);
+ const raster=document.createElement('canvas');raster.width=width;raster.height=height;const out=new ImageData(width,height),ink=hexRgb(face.fill);
+ for(let y=0;y<height;y++)for(let u=0;u<width;u++){let a=0;for(let dy=0;dy<up;dy++)for(let dx=0;dx<up;dx++)a+=soft.data[(y*up+dy)*hi.width+u*up+dx];a/=up*up;const o=(y*width+u)*4;for(let n=0;n<3;n++)out.data[o+n]=paper[n]+(ink[n]-paper[n])*a;out.data[o+3]=255;}
+ const ctx=raster.getContext('2d',{willReadFrequently:true})!;ctx.putImageData(out,0,0);
+ const middles=inkMiddles(ctx,{top:0,height},paper,cells),glyphs:LibraryGlyph[]=[];
+ for(const [i,cell] of cells.entries()){
+  const m=middles[i];if(!m)return undefined;
+  let top=height,bottom=0;for(let y=0;y<height;y++)for(let u=m.i0;u<m.i1;u++){const o=(y*width+u)*4;if(Math.max(Math.abs(out.data[o]-paper[0]),Math.abs(out.data[o+1]-paper[1]),Math.abs(out.data[o+2]-paper[2]))>60){top=Math.min(top,y);bottom=Math.max(bottom,y+1);}}
+  glyphs.push({ch:cell.ch,x0:cell.x0,x1:cell.x1,y0:top,y1:bottom,source:'font',baseline:base,page,...m,l:Math.max(0,m.i0-(cell.pen-cell.left)),r:Math.max(0,cell.pen-cell.left+cell.advance-m.i1)});
+ }
+ return {raster,glyphs};
+}
+// The face tuned to the line it will lend letters to. The softness and ink a
+// face was matched with come from fitting whole shapes, and for a face that
+// is not the page's own they are off: digits drawn into a soft grey line
+// stood out darker and crisper than its own letters. The line's own letters
+// are drawn in the face and measured as the line is: the softness whose edges
+// are as wide as the line's, then the ink whose strongest pixels are as
+// strong as the line's.
+function tunedFace(face:LetterFace,ctx:CanvasRenderingContext2D,region:{left:number;top:number;width:number;height:number;text:string},paper:number[],k:number):LetterFace{
+ const own=[...new Set(Array.from(region.text))].filter(ch=>/[\p{L}\p{N}]/u.test(ch)).slice(0,14);if(own.length<4||!/^#[0-9a-f]{6}$/i.test(face.fill))return face;
+ const x=Math.max(0,Math.floor(region.left)),y=Math.max(0,Math.floor(region.top)),w=Math.min(ctx.canvas.width-x,Math.ceil(region.width)),h=Math.min(ctx.canvas.height-y,Math.ceil(region.height));if(w<3||h<3)return face;
+ const edgesOf=(c:CanvasRenderingContext2D,x:number,y:number,w:number,h:number)=>coverageEdgeWidth(contrastCoverage(c.getImageData(x,y,w,h).data,w,h,paper));
+ const target=edgesOf(ctx,x,y,w,h),core=inkOf(ctx,region,paper);if(target===undefined||!core)return face;
+ const strip=(f:LetterFace)=>{const made=drawnLetters(own,f,k,paper,'tune');return made&&{c:made.raster.getContext('2d',{willReadFrequently:true})!,w:made.raster.width,h:made.raster.height};};
+ // Softness in raster pixels, crisper unless a softer one is clearly closer.
+ let softness=face.softness,error=Infinity;
+ for(const px of [0,.3,.5,.7,.9,1.1,1.4,1.8,2.3,3]){const made=strip({...face,softness:px/k});if(!made)return face;const e=edgesOf(made.c,0,0,made.w,made.h);if(e===undefined)continue;const off=Math.abs(e-target);if(off<error-.03){error=off;softness=px/k;}}
+ const made=strip({...face,softness}),mine=made&&inkOf(made.c,{left:0,top:0,width:made.w,height:made.h},paper);if(!mine)return {...face,softness};
+ // Ink: strokes at this softness reach `mine` of the way from paper to the
+ // fill; the fill is moved so they reach the line's own (within limits).
+ const fill=hexRgb(face.fill),n=[0,1,2].reduce((a,b)=>Math.abs(fill[a]-paper[a])>=Math.abs(fill[b]-paper[b])?a:b),reach=(mine[n]-paper[n])/((fill[n]-paper[n])||1),want=(core[n]-paper[n])/((fill[n]-paper[n])||1);
+ if(!(reach>.2))return {...face,softness};
+ const t=Math.max(.6,Math.min(1.3,want/reach)),tuned=fill.map((v,c)=>Math.max(0,Math.min(255,Math.round(paper[c]+(v-paper[c])*t))));
+ return {...face,softness,fill:'#'+tuned.map(v=>v.toString(16).padStart(2,'0')).join('')};
+}
+// `face`: the face matched with the line. It rules where letters laid by
+// their ink go; unless `face.draw` is false, letters the page cannot lend are
+// drawn in it (the caller chose a font for this edit), listed in `drawn`.
+export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[],faceOf?:LetterFace|(()=>Promise<LetterFace|undefined>),{overDrawingOnly=false,tune=true,ink=1,ai}:{overDrawingOnly?:boolean;tune?:boolean;ink?:number;ai?:AiLetters}={}){
  if(lineRegion.kind!=='ocr'||!lineRegion.glyphs)return undefined;
  // Everything below works in raster pixels, `k` per page unit.
  // A scanned PDF is cut at the scan's own resolution when the render budget
@@ -537,10 +745,16 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // characters of their own, kept where the edit leaves them alone.
  const cells=lineCells(region.text,region.glyphs!);if(!cells)return undefined;
  const read=cells.map(c=>c.ch).join(''),wanted=withUnread(region.text,cells,next);
- const raster=levelRaster(k===1?await pageComposite(c,p):await previewCanvas(p.source!,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k)),f,k,fill),W=raster.width,H=raster.height;
+ // `truth`: the page's pixels. Over a drawing, letters are found, measured and
+ // cut on `raster`, the lines as on plain paper, and put back over the
+ // drawing carried on under them (ink-flatten.ts).
+ const truth=levelRaster(k===1?await pageComposite(c,p):await previewCanvas(p.source!,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k)),f,k,fill),W=truth.width,H=truth.height;
+ const {raster,busy}=measuredRaster(truth,region,page,Math.ceil(10*k));
+ if(overDrawingOnly&&!busy)return undefined;
  const target=rowInk(raster,region),metrics=lineMetrics(target.rows);if(!metrics)return undefined;
  const rctx=raster.getContext('2d',{willReadFrequently:true})!,middles=inkMiddles(rctx,region,paperOf(rctx,region),cells);cells.forEach((cell,i)=>Object.assign(cell,middles[i]));
- const layout={right:rightAligned(region,page)};
+ // (A line taken off the page altogether has no edge to keep: laid from its right edge, nothing of it was erased.)
+ const layout={right:next!==''&&rightAligned(region,page)};
  const baseline=target.y0+metrics.baseline,rasters=new Map<string,HTMLCanvasElement>([[p.id,raster]]);
  // Earlier edits drawn on a picture page changed what their lines show.
  const blocked=p.source?[]:c.getObjects().filter(o=>typeof (o as Tagged&{editedText?:string}).editedText==='string'||o instanceof Textbox).map(o=>o.getBoundingRect());
@@ -548,13 +762,56 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // those it only has cut from a blot (fusedCells) when the edit adds one.
  const fused=fusedCells(cells),cutOnly=[...new Set(Array.from(wanted))].filter(ch=>telling(ch)&&cells.some(c=>c.ch===ch)&&cells.every((c,i)=>c.ch!==ch||fused[i]));
  const library=page.length?verifiedLibrary(raster,page,region,cells,baseline,[...missingLetters(read,cells,wanted),...cutOnly],blocked,p.id):[];
- let plan=planGlyphEdit(read,cells,wanted,library,layout);
+ // The face also rules where the letters go, when its ruler describes the
+ // line as it is: set against the ink of the line's own letters (a straight
+ // fit of their middles), it is stretched to them (an approximate face, or
+ // a size a percent off, runs a few pixels long by the end of a line), and
+ // left aside when the letters stray from it by more than 6% of their size.
+ // (The face is matched only for an edit it has a say in: letters laid by
+ // their ink, or letters to draw. A digit swapped in place needs none.)
+ const quick=planGlyphEdit(read,cells,wanted,library,layout),face=quick&&!quick.byInk?undefined:typeof faceOf==='function'?await faceOf():faceOf;
+ let ruler:ReturnType<typeof faceRuler>|undefined,rulerFrom:number|undefined;
+ if(face&&!wanted.includes(UNREAD)&&!f.angle){
+  const old=faceRuler(read,face,k),pairs=cells.flatMap((cell,i)=>!cell.space&&cell.i0!==undefined&&cell.i1!==undefined&&old[i]?[{x:(old[i]!.i0+old[i]!.i1)/2,y:(cell.i0+cell.i1)/2}]:[]);
+  if(pairs.length>=4){
+   const n=pairs.length,mx=pairs.reduce((a,q)=>a+q.x,0)/n,my=pairs.reduce((a,q)=>a+q.y,0)/n,sxx=pairs.reduce((a,q)=>a+(q.x-mx)**2,0),slope=sxx>0?pairs.reduce((a,q)=>a+(q.x-mx)*(q.y-my),0)/sxx:1;
+   const off=Math.sqrt(pairs.reduce((a,q)=>a+(my+slope*(q.x-mx)-q.y)**2,0)/n);
+   if(slope>.85&&slope<1.15&&off<=face.size*k*.06){ruler=faceRuler(wanted,face,k).map(r=>r&&{i0:r.i0*slope,i1:r.i1*slope});rulerFrom=old.find(Boolean)!.i0*slope;}
+  }
+ }
+ const ruled={...layout,ruler,rulerFrom};
+ let plan=ruler?planGlyphEdit(read,cells,wanted,library,ruled):quick;
  // A letter missing from this page: look for it on the other pages.
  for(const other of otherPages){
   if(plan||other.page.id===p.id)continue;
   if(!planGlyphEdit(read,cells,wanted,other.regions.flatMap(r=>r.glyphs?lineCells(r.text,r.glyphs)?.filter(g=>!g.space&&g.ch!==UNREAD).map(g=>({...g,y0:0,y1:0,source:r.id}))??[]:[]),layout)&&!plan)continue;
   const source=levelRaster(await offscreenComposite(other.page,k),other.frame,k,fill);rasters.set(other.page.id,source);
-  plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(source,other.regions,metrics.xHeight,region,other.page.id)],layout);
+  plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(source,other.regions,metrics.xHeight,region,other.page.id)],ruled);
+ }
+ // Letters found nowhere, when the user agreed to it: redrawn by the AI letters
+ // server in this line's lettering (ai-letters.ts), from the line itself, then
+ // read again; its letters are laid like another page's, sized by x-height.
+ let aiDrawn:string[]=[];
+ if(!plan&&ai){
+  const lacking=[...new Set(Array.from(wanted))].filter(ch=>/\S/.test(ch)&&ch!==UNREAD&&!cells.some(cell=>cell.ch===ch)&&!library.some(l=>l.ch===ch));
+  const pad=Math.round(region.height*.15),x0=Math.max(0,Math.floor(region.left)),y0=Math.max(0,Math.floor(region.top)-pad),w=Math.min(W-x0,Math.ceil(region.width)),h=Math.min(H-y0,Math.ceil(region.height)+2*pad);
+  if(lacking.length&&w>0&&h>0){
+   const style=document.createElement('canvas');style.width=w;style.height=h;style.getContext('2d')!.drawImage(truth,x0,y0,w,h,0,0,w,h);
+   const made=await ai(style,lacking,wanted);
+   if(made){const id='ai:'+region.id;rasters.set(id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(made.raster,made.regions,undefined,region,id)],ruled);if(plan)aiDrawn=lacking;}
+  }
+ }
+ // Letters found nowhere, when a font was chosen: drawn in the matched face.
+ // The line keeps every letter it has; only those are new.
+ let drawn:string[]=[],drawnFace:LetterFace|undefined;
+ if(!plan&&face&&face.draw!==false){
+  const lacking=[...new Set(Array.from(wanted))].filter(ch=>/\S/.test(ch)&&ch!==UNREAD&&!cells.some(cell=>cell.ch===ch)&&!library.some(l=>l.ch===ch));
+  const paper=paperOf(rctx,region);
+  // `tune` false: the face as given (the user set its softness); `ink`: its ink made that much stronger or weaker.
+  drawnFace=busy||!tune?face:tunedFace(face,rctx,region,paper,k);
+  const inked=ink===1||!/^#[0-9a-f]{6}$/i.test(drawnFace.fill)?drawnFace:{...drawnFace,fill:'#'+hexRgb(drawnFace.fill).map((v,n)=>Math.max(0,Math.min(255,Math.round(paper[n]+(v-paper[n])*ink))).toString(16).padStart(2,'0')).join('')};
+  const made=lacking.length?drawnLetters(lacking,inked,k,paper,'font:'+region.id):undefined;
+  if(made){rasters.set('font:'+region.id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...made.glyphs],ruled);if(plan)drawn=lacking;}
  }
  if(!plan)return undefined;
  // Whole pixels: a placed piece moves by a whole number of them from where it was cut.
@@ -567,6 +824,8 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  const ax0=Math.max(0,Math.floor(Math.min(region.left,startX))-sidePad),ax1=Math.min(W,Math.max(endX,Math.ceil(region.left+region.width)+sidePad)),ay0=Math.max(0,top-rowPad),ay1=Math.min(H,bottom+rowPad);
  const ctx=raster.getContext('2d',{willReadFrequently:true})!,area=ctx.getImageData(ax0,ay0,ax1-ax0,ay1-ay0),bg=paperOf(ctx,region);
  const own=ownInk(area.data,area.width,area.height,bg,top-ay0,bottom-ay0);
+ // Over a drawing: the page's own pixels there, and how strong the line's ink is on plain paper.
+ const real=busy?truth.getContext('2d',{willReadFrequently:true})!.getImageData(ax0,ay0,ax1-ax0,ay1-ay0):area,flatInk=hexRgb(region.color||'#000000'),inkStrength=Math.max(40,...[0,1,2].map(n=>Math.abs(flatInk[n]-bg[n])));
  // Soft letters fade below the ink threshold over a pixel or two. That fringe
  // (pixels within two of this line's ink, not ink themselves) goes with its
  // letter: left behind it outlines the old letters, left out it sharpens the
@@ -578,6 +837,14 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  for(let y=0;y<ah;y++)for(let x=0;x<aw;x++){
   const i=y*aw+x;if(away(i)<=16)continue;
   for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=aw||ny>=ah)continue;const j=ny*aw+nx;nearInk[j]=1;if(own[i]&&Math.abs(dx)<=2&&Math.abs(dy)<=2&&away(j)<=16)fringe[j]=1;}
+ }
+ // The drawing carried on under this line's ink, and the ink's own colour on the page.
+ let under:Uint8ClampedArray|undefined,inkTrue=flatInk;
+ if(busy){
+  const hole=new Uint8Array(aw*ah);for(let y=0;y<ah;y++)for(let x=0;x<aw;x++){const i=y*aw+x;if(!own[i]&&!fringe[i])continue;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx>=0&&ny>=0&&nx<aw&&ny<ah)hole[ny*aw+nx]=1;}}
+  under=Uint8ClampedArray.from(real.data);inpaint(under,aw,ah,hole);
+  const full:number[][]=[[],[],[]];for(let i=0;i<aw*ah;i++)if(own[i]&&away(i)>=inkStrength*.92)for(let n=0;n<3;n++)full[n].push(real.data[i*4+n]);
+  if(full[0].length>=8)inkTrue=full.map(v=>v.sort((a,b)=>a-b)[v.length>>1]);
  }
  const grain:number[]=[];for(let y=Math.max(0,top-ay0);y<Math.min(ah,bottom-ay0);y++)for(let x=0;x<aw;x++){const i=y*aw+x;if(!nearInk[i]&&away(i)<=8)grain.push(i);}
  // The paper's own colour where a letter left, column by column: from the
@@ -600,7 +867,8 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  for(let y=0;y<patchH;y++)for(let x=0;x<patchW;x++){
   const o=(y*patchW+x)*4;if(y+top>=ay1)continue;
   const ai=((y+top-ay0)*area.width+(x+startX-ax0));
-  if(own[ai]||fringe[ai])paperAt(x+startX,y+top,o);else out.data.set(area.data.subarray(ai*4,ai*4+4),o);
+  if(under){out.data.set((own[ai]||fringe[ai]?under:real.data).subarray(ai*4,ai*4+4),o);out.data[o+3]=255;}
+  else if(own[ai]||fringe[ai])paperAt(x+startX,y+top,o);else out.data.set(area.data.subarray(ai*4,ai*4+4),o);
  }
  let x=0;
  for(const q of pieces){
@@ -612,16 +880,19 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
    // Its paper may differ from this line's (banded table rows): the ink is kept, the paper exchanged.
    const lender=page.find(r=>r.id===q.source),paper=lender?paperOf(from.getContext('2d',{willReadFrequently:true})!,lender):bg,strength=Math.max(40,...[0,1,2].map(n=>Math.abs(hexRgb(region.color||'#000000')[n]-paper[n])));
    if(sh>0){const src=from.getContext('2d',{willReadFrequently:true})!.getImageData(q.x0,sy,w,sh),offset=sy-(top-dy);
-    for(let y=0;y<sh;y++)for(let dx=Math.max(0,-x);dx<w&&x+dx<patchW;dx++){const i=(y*w+dx)*4,dist=Math.max(...[0,1,2].map(n=>Math.abs(src.data[i+n]-paper[n])));if(dist>6&&y+offset<patchH){const o=((y+offset)*patchW+x+dx)*4,cover=Math.min(1,dist/strength);for(let n=0;n<3;n++)out.data[o+n]=overBackground(src.data[i+n],cover,paper[n],bg[n]);out.data[o+3]=255;}}}
+    for(let y=0;y<sh;y++)for(let dx=Math.max(0,-x);dx<w&&x+dx<patchW;dx++){const i=(y*w+dx)*4,dist=Math.max(...[0,1,2].map(n=>Math.abs(src.data[i+n]-paper[n])));if(dist>6&&y+offset<patchH){const o=((y+offset)*patchW+x+dx)*4,cover=Math.min(1,dist/strength);for(let n=0;n<3;n++)out.data[o+n]=under?Math.round(out.data[o+n]+(inkTrue[n]-out.data[o+n])*cover):overBackground(src.data[i+n],cover,paper[n],bg[n]);out.data[o+3]=255;}}}
   }else if(!q.blank)for(let y=0;y<patchH&&y+top<ay1;y++)for(let dx=Math.max(0,-x);dx<w&&x+dx<patchW;dx++){
-   const ai=((y+top-ay0)*area.width+(q.x0+dx-ax0));if(own[ai]||fringe[ai])out.data.set(area.data.subarray(ai*4,ai*4+4),(y*patchW+x+dx)*4);
+   const ai=((y+top-ay0)*area.width+(q.x0+dx-ax0));if(!own[ai]&&!fringe[ai])continue;const o=(y*patchW+x+dx)*4;
+   // Over a drawing a letter is laid as ink over what is there, not as a square of paper.
+   if(under){const cover=Math.min(1,away(ai)/inkStrength);for(let n=0;n<3;n++)out.data[o+n]=Math.round(out.data[o+n]+(inkTrue[n]-out.data[o+n])*cover);}
+   else out.data.set(area.data.subarray(ai*4,ai*4+4),o);
   }
   x+=w;
  }
  // A turned patch leaves the pixels it did not change to the page: turned
  // twice they would only come back softer.
- if(f.angle)for(let y=0;y<patchH&&y+top<ay1;y++)for(let u=0;u<patchW;u++){const o=(y*patchW+u)*4,ai=((y+top-ay0)*area.width+(u+startX-ax0))*4;if(out.data[o]===area.data[ai]&&out.data[o+1]===area.data[ai+1]&&out.data[o+2]===area.data[ai+2]&&out.data[o+3]===area.data[ai+3])out.data[o+3]=0;}
+ if(f.angle)for(let y=0;y<patchH&&y+top<ay1;y++)for(let u=0;u<patchW;u++){const o=(y*patchW+u)*4,ai=((y+top-ay0)*area.width+(u+startX-ax0))*4;if(out.data[o]===real.data[ai]&&out.data[o+1]===real.data[ai+1]&&out.data[o+2]===real.data[ai+2]&&out.data[o+3]===real.data[ai+3])out.data[o+3]=0;}
  const patch=document.createElement('canvas');patch.width=patchW;patch.height=patchH;patch.getContext('2d')!.putImageData(out,0,0);
- return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined)});
+ return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined&&q.source!=='font'),drawn,...(aiDrawn.length?{aiDrawn}:{}),...(drawn.length&&drawnFace?{drawnFace:{...drawnFace,score:undefined,draw:undefined},drawnInk:ink}:{})});
 }
 const hexRgb=(hex:string)=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)||0);

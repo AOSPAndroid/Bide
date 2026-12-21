@@ -5,6 +5,7 @@
 // shared form, a layout this cannot reproduce) throws Unsafe, and the caller
 // keeps the text-box path. The saved page is checked against the original
 // before it is used: other text, drawings and images must be unchanged.
+import {STD_KERNS} from './std-kerns';
 import * as mupdf from 'mupdf';
 import {tokenize,parseOps,parseToUnicode,codesOf,placeGlyphs,showOp,splitEdit,alignsRight,type Val,type Kern,type Placed,type Box} from '../pdf-content';
 import type {TextRegion} from '../text-regions';
@@ -265,10 +266,27 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
   // Require the rendered font's own mono flag as well, not a PDF name or Flags.
   const widths=[...f.used.keys(),...codes].map(c=>f.info.get(c)?.w).filter((w):w is number=>!!w);
   const pitched=f.mono===true&&widths.length>1&&widths.every(w=>Math.abs(w-widths[0])<=1)&&[...f.kerns.values()].every(k=>!k.reduce((n,x)=>n+x.v,0));
+  // A producer that set this font without kerning (word processors leave it
+  // off by default) shows it on every pair: forty or more pairs of letters
+  // seen on the page, nearly none moved more than its rounding (Word places letters
+  // on its own grid: ±4-6 thousandths of an em either way, "tt" -4, "et" +4),
+  // and a new pair is set unkerned too. Kerning is 20-120 thousandths, and a
+  // kerning producer moves some of any forty pairs (AV, To, r., ve, ...).
+  const letterPairs=[...f.kerns].filter(([key])=>{const [l,r]=key.split(',').map(c=>f.info.get(+c)?.u??'');return /^\p{L}+$/u.test(l)&&/^\p{L}+$/u.test(r);});
+  // (A stray larger step or two, a line justified or a word placed apart, is
+  // not kerning: at most 3% of the pairs, one in 162 on a Word form.)
+  // A standard PDF font (Helvetica, Times) has public metrics: a pair it kerns
+  // by 20/1000 or more ("fo", "Te", "av") set here with no adjustment shows the
+  // producer did not kern, even on a page too short for forty pairs. Any such
+  // pair adjusted means it did, and new pairs are still refused.
+  const strong=STD_KERNS[f.name.replace(/^[A-Z]{6}\+/,'')],pairOf=(key:string)=>key.split(',').map(c=>f.info.get(+c)?.u??'').join('');
+  const telling=strong?letterPairs.filter(([key])=>` ${strong} `.includes(` ${pairOf(key)} `)):[];
+  const unkerned=letterPairs.length>=40&&letterPairs.filter(([,k])=>Math.abs(k.reduce((n,x)=>n+x.v,0))>15).length<=letterPairs.length*.03
+   ||telling.length>0&&telling.every(([,k])=>Math.abs(k.reduce((n,x)=>n+x.v,0))<=5);
   const kern=(a:number|undefined,b:number|undefined)=>{
    if(a===undefined||b===undefined)return;
    const known=f.kerns.get(a+','+b),left=f.info.get(a)?.u??'',right=f.info.get(b)?.u??'';
-   if(known===undefined&&pitched)return [];
+   if(known===undefined&&(pitched||unkerned))return [];
    if(known===undefined&&/^\p{L}+$/u.test(left)&&/^\p{L}+$/u.test(right))throw new Unsafe(`This PDF does not establish the original spacing for “${left}${right}”.`);
    return known;
   };

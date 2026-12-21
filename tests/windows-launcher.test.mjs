@@ -70,7 +70,7 @@ test('source checkout install and launch give the prebuilt link without attempti
     const result = check(base,process.execPath,command);
     assert.equal(result.status,1,result.stdout + result.stderr);
     assert.match(result.stderr,/not the ready-to-run package/);
-    assert.match(result.stderr,/https:\/\/github.com\/AOSPAndroid\/Bide\/releases\/download\/v[\d.]+\/bide-browser.zip/);
+    assert.match(result.stderr,/https:\/\/github.com\/AOSPAndroid\/Bide\/releases\/latest\/download\/bide-browser.zip/);
     assert.match(result.stderr,/No downloads were attempted/);
     assert.doesNotMatch(result.stderr,/network request forbidden/);
   }

@@ -81,6 +81,18 @@ function noCollateral(before,after,box,pad=8){
 }
 const canvasFontPixels=(page,family)=>page.evaluate(async family=>{await document.fonts.load(`24px "${family}"`);const c=document.createElement('canvas');c.width=400;c.height=60;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,400,60);g.fillStyle='#111';g.font=`24px "${family}"`;g.fillText('Existing document 4417',8,40);return [...g.getImageData(0,0,400,60).data];},family);
 
+// The letters-first edit: only the letters the line lacks are drawn, in the matched face. Undone afterwards,
+// then the line is set whole in that face (the explicit New font mode) for the export and restore checks.
+async function wholeLineInFont(page,line,wanted,family){
+ let mixed;for(let i=0;i<300&&!mixed;i++){mixed=await page.evaluate(async text=>(await (await import('/src/model.ts')).restoreLocal())?.pages[0].canvas.objects.find(o=>o.editedText===text),wanted);if(!mixed)await page.waitForTimeout(100);}
+ assert.ok(mixed,'the edit was saved');assert.equal(mixed.drawnFace?.family,family,'the missing letters are drawn in the matched, genuinely unbundled face');
+ assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','consent applies only to this edit');
+ await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await line.waitFor({timeout:60000});
+ const mode=async value=>{await page.evaluate(()=>{document.querySelector('.ocr-settings').open=true;});await page.getByLabel('Edit image text with').selectOption(value);await page.evaluate(()=>{document.querySelector('.ocr-settings').open=false;});};
+ await mode('font');await line.press('Enter');
+ await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:120000});await page.keyboard.press('Control+A');await page.keyboard.insertText(wanted);await page.keyboard.press('Escape');
+ await mode('letters');
+}
 test('an uploaded unbundled face matches an explicit edit, exports faithfully and restores before the saved page opens',{timeout:900000},async()=>{
  const regular=await readFile('tests/fixtures/fonts/BeVietnamPro-Regular.ttf'),bold=await readFile('tests/fixtures/fonts/BeVietnamPro-Bold.ttf');
  const files=[{name:ownFamily+'-Regular.ttf',mimeType:'font/ttf',buffer:regular},{name:ownFamily+'-Bold.ttf',mimeType:'font/ttf',buffer:bold}];
@@ -95,10 +107,10 @@ test('an uploaded unbundled face matches an explicit edit, exports faithfully an
   await openSettings(page);assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','adding a font never permits automatic substitution');
   assert.equal(await page.locator('select[aria-label="OCR replacement font"] optgroup[label="Your fonts"] option').filter({hasText:ownFamily}).count(),1);
   await page.evaluate(()=>document.querySelector('.ocr-settings').open=false);
-  const before=await storeState(page);await line.click();await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();
+  const before=await storeState(page);await line.press('Enter');await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.locator('.lettering-refusal').waitFor({timeout:60000});assert.equal(await page.getByLabel('New text').inputValue(),wanted);
   assert.deepEqual((await storeState(page)).pages[0].canvas,before.pages[0].canvas,'a missing original digit is refused even when a matching font was uploaded');
-  await page.getByRole('button',{name:'Use a font for this edit',exact:true}).click();
+  await page.getByRole('button',{name:'Use a font for this edit',exact:true}).click();await wholeLineInFont(page,line,wanted,ownFamily);
   const saved=await savedTextbox(page,wanted);assert.equal(saved.textbox.fontFamily,ownFamily,'automatic font fitting chooses the uploaded, genuinely unbundled face');
   assert.ok(saved.textbox.extraFontRequired?.some(r=>r.family===ownFamily&&r.origin==='yours'&&r.faces.length===2),'the saved project records both actual font-face identities');
   assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','consent applies only to this edit');
@@ -127,7 +139,8 @@ test('an uploaded unbundled face matches an explicit edit, exports faithfully an
   await page.evaluate(()=>window.__fontRestoreGate.release());
   await page.waitForFunction(async()=>{const {extraFonts}=await import('/src/extra-fonts.ts');return extraFonts('yours').some(f=>f.family==='Bide Private Face'&&f.styles.includes('Regular'));},null,{timeout:60000});
   if(await page.getByRole('button',{name:'Got it',exact:true}).isVisible())await page.getByRole('button',{name:'Got it',exact:true}).click();
-  if(await page.getByRole('dialog',{name:'Export document',exact:true}).isVisible())await page.getByRole('dialog',{name:'Export document',exact:true}).getByRole('button',{name:'Close dialog',exact:true}).click();
+  // (The dialog may close by itself when a pending export finishes.)
+  if(await page.getByRole('dialog',{name:'Export document',exact:true}).isVisible())await page.getByRole('dialog',{name:'Export document',exact:true}).getByRole('button',{name:'Close dialog',exact:true}).click({timeout:3000}).catch(()=>{});await page.getByRole('dialog',{name:'Export document',exact:true}).waitFor({state:'hidden',timeout:60000});
   page.off('download',observed);await savedTextbox(page,wanted);
   const restored=decoded(await downloadOwnPng(page));assert.deepEqual(restored,first,'the saved custom-font project reopens with exactly the same pixels');
   assert.equal(await page.evaluate(()=>window.__fontRestoreGate.holds),1);
@@ -142,7 +155,8 @@ test('an uploaded unbundled face matches an explicit edit, exports faithfully an
   if(await page.getByRole('dialog',{name:'Export document',exact:true}).locator('.dialog-actions .primary').isVisible())await page.getByRole('dialog',{name:'Export document',exact:true}).locator('.dialog-actions .primary').click();
   await page.getByText(/font.*(?:missing|unavailable|required|add)|(?:add|restore).*font/i).first().waitFor({timeout:60000});assert.deepEqual(missingDownloads,[],'a missing font blocks downloading a substitute');
   if(await page.getByRole('button',{name:'Got it',exact:true}).isVisible())await page.getByRole('button',{name:'Got it',exact:true}).click();
-  if(await page.getByRole('dialog',{name:'Export document',exact:true}).isVisible())await page.getByRole('dialog',{name:'Export document',exact:true}).getByRole('button',{name:'Close dialog',exact:true}).click();
+  // (The dialog may close by itself when a pending export finishes.)
+  if(await page.getByRole('dialog',{name:'Export document',exact:true}).isVisible())await page.getByRole('dialog',{name:'Export document',exact:true}).getByRole('button',{name:'Close dialog',exact:true}).click({timeout:3000}).catch(()=>{});await page.getByRole('dialog',{name:'Export document',exact:true}).waitFor({state:'hidden',timeout:60000});
   page.off('download',missing);await addUsingMenu(page,files);await page.getByText(ownFamily+' added',{exact:false}).waitFor({timeout:30000});
   const recovered=decoded(await downloadOwnPng(page));assert.deepEqual(recovered,first,'adding the missing file restores the saved text and its exact appearance');assert.deepEqual(errors,[]);
  }finally{await browser.close();await server.close();}

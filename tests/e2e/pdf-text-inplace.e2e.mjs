@@ -132,13 +132,17 @@ async function open(name,bytes){
 const field=(page,text)=>page.locator(`button[aria-label^="Edit detected text"][aria-label*="${text}"]`).first();
 // Native PDF edits must take the in-place path: no text-box fallback may
 // satisfy any of the regenerated-document pixel assertions below.
+// A line is typed in where it stands (the field over it); Enter applies.
+// `change` gets the line's text and returns the new one.
+async function typeLine(page,locator,change){
+ await locator.click();const input=page.getByLabel('Edit this line');await input.waitFor({timeout:60000});
+ const typed=change(await input.inputValue());await input.fill(typed);await input.press('Enter');return typed;
+}
 async function edit(page,from,to){
- await field(page,from).waitFor({timeout:120000});await field(page,from).click();
- const input=page.getByLabel('New text');await input.waitFor({timeout:60000});
- await input.fill((await input.inputValue()).replace(from,to));await page.getByRole('button',{name:'Apply',exact:true}).click();
+ await field(page,from).waitFor({timeout:120000});await typeLine(page,field(page,from),t=>t.replace(from,to));
  const toast=page.locator('.toast').filter({hasText:/own font/});await toast.waitFor({timeout:60000});
- assert.equal(await page.getByRole('dialog',{name:'Edit PDF text'}).count(),0,'a successful in-place edit closes its dialog');
- return {how:'dialog',toast:await toast.innerText()};
+ assert.equal(await page.getByRole('dialog',{name:'Edit PDF text'}).count(),0,'a successful in-place edit opens no dialog');
+ return {how:'inline',toast:await toast.innerText()};
 }
 async function state(page){
  return page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');await new Promise(r=>setTimeout(r,1200));const p=await restoreLocal();return {source:p.pages[0].source,sources:p.sources,canvas:p.pages[0].canvas};});
@@ -157,7 +161,7 @@ test('a) a standard-Helvetica line is rewritten in place: identical to the regen
  try{
   const {how}=await edit(page,'3 412,85','3 421,85');
   const edited=await download(page),r=compare(edited,reference,union([...find(original,'3 412,85'),...find(reference,'3 421,85')]));report('a',r);assert.deepEqual(fonts(edited),fonts(original),'the exact original PDF fonts are kept');
-  assert.equal(how,'dialog','a native PDF field opens the New text dialog');
+  assert.equal(how,'inline','a native PDF line is typed in where it stands');
   assert.equal(r.pixels,0,`the download is the regenerated statement (${JSON.stringify(r)})`);
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
@@ -169,7 +173,7 @@ test('b, f) an amount in a pdfkit subset is rewritten in its own glyphs; text, i
  try{
   const {how,toast}=await edit(page,'4,920.65','4,290.65');
   const edited=await download(page),r=compare(edited,reference,union([...find(original,'4,920.65'),...find(reference,'4,290.65')]));report('b',r);assert.deepEqual(fonts(edited),fonts(original),'the subset font programs and Unicode maps are unchanged');
-  assert.equal(how,'dialog');assert.match(toast,/own font/,'written in place');
+  assert.equal(how,'inline');assert.match(toast,/own font/,'written in place');
   assert.ok(r.pixels<=4,`the download matches the regenerated invoice (${JSON.stringify(r)})`);
   // The page is read again from its new source: the field shows the new value; Undo and Redo switch sources.
   await field(page,'4,290.65').waitFor({timeout:60000});
@@ -199,25 +203,17 @@ test('c) an amount in a Chromium-printed invoice is rewritten in its own subset'
  }finally{await page.close();}
 });
 
-test('d) a character the subset lacks keeps the PDF and typed input until New font is explicitly chosen',{timeout:300000},async()=>{
+test('d) a character the subset lacks, in a family the app has: the line is set again in that family, without asking',{timeout:300000},async()=>{
  const original=await invoice(),{page,errors}=await open('invoice.pdf',original);
  try{
-  await field(page,'EUR 785.65').waitFor({timeout:120000});const before=await state(page);
-  await field(page,'EUR 785.65').click();const typed=(await page.getByLabel('New text').inputValue()).replace('EUR 785.65','EUR 785.65 Ω');
-  await page.getByLabel('New text').fill(typed);await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await page.locator('.lettering-refusal').getByText(/Ω/).waitFor();assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'said in the edit dialog, not a separate box');
-  assert.deepEqual(await state(page),before,'the unsupported default edit changes neither PDF source nor canvas');
-  assert.equal(await page.getByLabel('New text').inputValue(),typed,'the refused dialog keeps the typed value');
-  // Compare the retained native source as well as its state, then opt in
-  // directly from the still-open dialog without discarding the typed value.
-  const kept=await state(page),r=compare(Buffer.from(kept.sources[kept.source],'base64'),original,union(find(original,'EUR 785.65')));report('d-refused',r);
-  assert.equal(r.pixels,0,'a refused edit preserves the exact original PDF pixels');
-  await page.getByRole('button',{name:'New font text box',exact:true}).click();
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});
-  assert.equal(await page.evaluate(()=>document.activeElement.value),typed,'explicit fallback retains the exact current typed value');
-  await page.keyboard.press('Escape');const after=await state(page),layer=after.canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
-  assert.equal(layer?.text,typed);assert.equal(layer?.fontFamily,'Liberation Sans','the explicitly permitted replacement uses the matching family');
-  assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','per-field font consent does not change the global default');
+  await field(page,'EUR 785.65').waitFor({timeout:120000});
+  const typed=await typeLine(page,field(page,'EUR 785.65'),t=>t.replace('EUR 785.65','EUR 785.65 Ω'));
+  await page.locator('.toast').filter({hasText:/held only some letters of Liberation Sans/}).waitFor({timeout:60000});
+  assert.equal(await page.getByRole('dialog',{name:'Edit PDF text'}).count(),0,'no dialog: the family is the PDF\'s own');
+  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
+  const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
+  assert.equal(layer?.text,typed);assert.equal(layer?.fontFamily,'Liberation Sans','the PDF font\'s own family');
+  assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','the global default is unchanged');
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
@@ -252,8 +248,7 @@ test('g) in a monospaced font, letters never paired before are written in place 
 test('h) a Courier line whose subset lacks a letter: said in the dialog; New font keeps it on one line in a Courier-weight face',{timeout:300000},async()=>{
  const original=await subsetSlip(),{page,errors}=await open('slip.pdf',original);
  try{
-  await field(page,'69003 LYON').waitFor({timeout:120000});await field(page,'69003 LYON').click();
-  await page.getByLabel('New text').fill('69003 LYON CEDEX');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await field(page,'69003 LYON').waitFor({timeout:120000});await typeLine(page,field(page,'69003 LYON'),()=>'69003 LYON CEDEX');
   // The subset has no X.
   await page.locator('.lettering-refusal').getByText(/no “X”/).waitFor({timeout:60000});
   assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0);
@@ -272,15 +267,13 @@ test('h) a Courier line whose subset lacks a letter: said in the dialog; New fon
  }finally{await page.close();}
 });
 
-test('i) a light Roboto line set with New font uses Roboto Light on the original baseline: identical to the regenerated receipt',{timeout:300000},async()=>{
+test('i) a light Roboto line whose subset lacks a letter is set in Roboto Light on the original baseline: identical to the regenerated receipt',{timeout:300000},async()=>{
  const original=await receipt(),reference=await receipt({merchant:'Borealis Air'}),{page,errors}=await open('receipt.pdf',original);
  try{
   await field(page,'Lumina Air').waitFor({timeout:120000});
-  const target=page.locator('button[aria-label="Edit detected text: Lumina Air"]');await target.click();
-  await page.getByLabel('New text').fill('Borealis Air');await page.getByRole('button',{name:'Apply',exact:true}).click();
-  // The light subset holds only L, u, m, i, n, a, A and r.
-  await page.locator('.lettering-refusal').getByText(/no “B”/).waitFor({timeout:60000});
-  await page.getByRole('button',{name:'New font text box',exact:true}).click();
+  await typeLine(page,page.locator('button[aria-label="Edit detected text: Lumina Air"]'),()=>'Borealis Air');
+  // The light subset holds only L, u, m, i, n, a, A and r: the app's own
+  // Roboto Light takes the line, without asking.
   await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
   const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
   assert.equal(layer.fontFamily,'Roboto Light','its own family and weight (it was Liberation Sans Regular)');assert.equal(layer.fontWeight,'normal');
@@ -312,7 +305,7 @@ test('j) equal-width letters in a proportional font do not establish unseen pair
   const {page,errors}=await open('proportional.pdf',original);
   try{
    await field(page,'AA').waitFor({timeout:120000});const before=await state(page);
-   await field(page,'AA').click();await page.getByLabel('New text').fill(typed);await page.getByRole('button',{name:'Apply',exact:true}).click();
+   await typeLine(page,field(page,'AA'),()=>typed);
    await page.locator('.lettering-refusal').getByText(new RegExp('original spacing.*'+typed)).waitFor({timeout:60000});
    assert.equal(await page.getByLabel('New text').inputValue(),typed,'unsupported pair keeps the current input');
    assert.deepEqual(await state(page),before,'a proportional-font spacing refusal changes neither PDF source nor canvas');
@@ -320,4 +313,22 @@ test('j) equal-width letters in a proportional font do not establish unseen pair
    assert.equal(r.pixels,0,'the original PDF remains pixel-identical');assert.deepEqual(errors,[]);
   }finally{await page.close();}
  }
+});
+
+test('k) a standard Helvetica line whose producer kerned "Fo" still refuses a new letter pair',{timeout:300000},async()=>{
+ // Helvetica's own metrics kern "Fo" by 30/1000. pdfkit applies them, so the page
+ // shows a kerning producer: "av", never set on the page, cannot be given zero
+ // kerning. (A producer that left "Fo" unadjusted would have its new pairs set unkerned:
+ // the form-blanks test types "avant lundi" into a pdf-lib Helvetica line.)
+ const original=await new Promise(resolve=>{
+  const doc=new PDFKit({size:[300,160],margin:30}),chunks=[];doc.on('data',c=>chunks.push(c));doc.on('end',()=>resolve(Buffer.concat(chunks)));
+  doc.font('Helvetica').fontSize(24).text('Fonds',40,60,{lineBreak:false});doc.end();
+ });
+ const {page,errors}=await open('kerned.pdf',original);
+ try{
+  await field(page,'Fonds').waitFor({timeout:120000});const before=await state(page);
+  await typeLine(page,field(page,'Fonds'),()=>'Fonds av');
+  await page.locator('.lettering-refusal').getByText(/original spacing.*av/).waitFor({timeout:60000});
+  assert.deepEqual(await state(page),before,'nothing changed');assert.deepEqual(errors,[]);
+ }finally{await page.close();}
 });

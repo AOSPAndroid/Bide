@@ -5,12 +5,21 @@
 // height, 34 bytes a character) lets the letters of a page pick the few
 // families worth trying; only those are downloaded, checked against the
 // index's SHA-256, and compared on the page's pixels like bundled faces.
-// Hosted editions only: the downloadable edition stays offline.
 import {registerFontFaces,restoreFonts,extraFont,isProtectedFont,protectInstalledFont,availableFontAlias,completedWebFont,validWebSource,type FaceStyle,type WebFontSource,type FontFaceInput,type ExtraFontRequirement} from './extra-fonts';
 import {digest} from './browser/crypto';
 
 const env=(import.meta as ImportMeta&{env?:Record<string,string|undefined>}).env??{};
-export const WEB_FONTS=(env.VITE_WEB_FONTS??(['demo','saas'].includes(env.MODE??'')?'1':''))==='1';
+// On in the hosted editions, and on any copy served from a public https site
+// (however it was built): only a copy opened from this computer or the office
+// network (localhost, a private address, a file) stays offline.
+// VITE_WEB_FONTS=1 or 0 decides it at build time.
+export function publicSite(location:{protocol:string;hostname:string}|undefined=typeof window==='undefined'?undefined:window.location){
+ if(!location||location.protocol!=='https:')return false;
+ const h=location.hostname;
+ return !(h==='localhost'||h.endsWith('.localhost')||h.endsWith('.local')||h.endsWith('.lan')||h.endsWith('.internal')||!h.includes('.')||/^(127|10)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(h)||h.includes(':'));
+}
+const setting=env.VITE_WEB_FONTS,hosted=env.MODE==='demo'||env.MODE==='saas';
+export const WEB_FONTS=setting==='1'||setting!=='0'&&(hosted||publicSite());
 type Family={family:string;slug:string;licence:string;category:string;files:Record<string,{sha256:string;bytes:number;variable:boolean}>;faces:{style:FaceStyle;file:string;row:number}[]};
 type Index={revision:string;chars:string;cell:number;rows:number;families:Family[];bin:Uint8Array};
 export const FONT_INDEX_TIMEOUT_MS=5000,FONT_DOWNLOAD_TIMEOUT_MS=8000;
@@ -55,6 +64,11 @@ export function describeGlyph(cover:ArrayLike<number>,width:number,height:number
  }
  return {cells,aspect:w/h};
 }
+// Two descriptors of one character: 0 = the same shape, about 1 = nothing alike.
+export function descriptorDistance(a:Descriptor,b:Descriptor){
+ let sum=0;for(let i=0;i<64;i++)sum+=Math.abs(a.cells[i]-b.cells[i]);
+ return sum/(64*15)+Math.min(1,Math.abs(Math.log(a.aspect/b.aspect)))*.5;
+}
 // 0 = the same letter, about 1 = nothing alike.
 function distance(d:Descriptor,bin:Uint8Array,at:number){
  let sum=0;for(let i=0;i<32;i++){const v=bin[at+i];sum+=Math.abs(d.cells[2*i]-(v>>4))+Math.abs(d.cells[2*i+1]-(v&15));}
@@ -62,11 +76,20 @@ function distance(d:Descriptor,bin:Uint8Array,at:number){
 }
 // The families whose letters look most like these (`glyphs`: character and
 // descriptor), best first. A face must have every character it is judged on.
-export function shortlist(index:Index,glyphs:{ch:string;d:Descriptor}[],count=6,skip:(family:string)=>boolean=()=>false){
+// Text faces only: a display or script family's letters can sit nearest a
+// page's on a few descriptors (Bakbak One, a heavy display face, was taken for
+// a plain Verdana-like sans), and set in it the whole line reads as another font.
+export const TEXT_KINDS=new Set(['sans','serif','mono']);
+// Families made for another script (Noto Sans Bassa Vah, BIZ UDPMincho, the
+// Korean and Chinese faces) carry plain Latin letters too, and were taken for
+// a Latin line they happened to resemble: their Latin is an afterthought.
+const OTHER_SCRIPT=/^Noto (Sans|Serif|Kufi|Naskh|Nastaliq|Rashi|Traditional|Znamenny|Music)( (?!Display$|Mono$)\S.*)?$|^(BIZ UD|Zen |M PLUS|Kosugi|Sawarabi|Shippori|Kiwi|Klee|Hina|Yuji|Zhi|ZCOOL|Ma Shan|Liu Jian|Long Cang|Hibur|LXGW|Chiron|Cactus Classical|Kaisei|Dela|Dot|Murecho|Yomogi|Yusei|Mochiy|Potta|Rampart|Reggae|Rock|Stick|Train|Gowun|Nanum|Gothic A1|Do Hyeon|Black Han|Hahmlet|Jua|Sunflower|Song Myung|Stylish|Yeon|Gaegu|Gamja|Gugi|Hi Melody|Poor Story|Single Day|East Sea|Cute|Dongle|Bagel|Orbit|Diphylleia|Grandiflora|Moon|NTR$|NATS$|Ramabhadra|Mandali|Mallanna|Dhurjati|Gidugu|Gurajada|Lakki Reddy|Peddana|Ramaraja|Ravi Prakash|Sree Krushnadevaraya|Suranna|Suravaram|Tenali Ramakrishna|Timmana)| (JP|KR|SC|TC|HK|Thai|Arabic|Hebrew|Khmer|Lao|Myanmar|Tamil|Telugu|Bengali|Devanagari|Gujarati|Gurmukhi|Kannada|Malayalam|Sinhala|Oriya|Ethiopic|Georgian|Armenian)$/;
+export const otherScript=(family:string)=>family!=='Noto Sans'&&family!=='Noto Serif'&&OTHER_SCRIPT.test(family);
+export function shortlist(index:Index,glyphs:{ch:string;d:Descriptor}[],count=6,skip:(family:string)=>boolean=()=>false,kinds:Set<string>|undefined=TEXT_KINDS){
  const known=glyphs.map(g=>({at:index.chars.indexOf(g.ch),d:g.d})).filter(g=>g.at>=0);if(known.length<4)return [];
  const scored:{family:Family;score:number}[]=[];
  for(const family of index.families){
-  if(skip(family.family))continue;let best=Infinity;
+  if(skip(family.family)||kinds&&!kinds.has(family.category)||otherScript(family.family))continue;let best=Infinity;
   for(const face of family.faces){
    let sum=0,n=0;for(const g of known){const at=face.row*index.cell*index.chars.length+g.at*index.cell;if(!index.bin.subarray(at,at+32).some(v=>v>0)){n=0;break;}sum+=distance(g.d,index.bin,at);n++;}
    if(n&&sum/n<best)best=sum/n;
