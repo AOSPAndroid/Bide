@@ -248,7 +248,8 @@ export function planGlyphEdit(text:string,cells:Cell[],next:string,library:Libra
     // Reflow if a replacement creates overlapping ink; retain any original
     // touching ink without making the overlap worse. Check the complete new
     // placement, rather than comparing each digit to obsolete neighbours.
-    const overlap=!grid&&ink.some((r,n)=>{const l=ink[n-1];if(!l||!changed.includes(l.i)&&!changed.includes(r.i)||cells.slice(l.i+1,r.i).some(c=>!c.space))return false;const left=cells[l.i].i1,right=cells[r.i].i0;return left!==undefined&&right!==undefined&&r.left-l.right<Math.min(0,right-left)-1e-6;});
+    // One pixel is a soft edge shared by two letters, not letters running into each other.
+    const overlap=!grid&&ink.some((r,n)=>{const l=ink[n-1];if(!l||!changed.includes(l.i)&&!changed.includes(r.i)||cells.slice(l.i+1,r.i).some(c=>!c.space))return false;const left=cells[l.i].i1,right=cells[r.i].i0;return left!==undefined&&right!==undefined&&r.left-l.right<Math.min(0,right-left)-1;});
     if(!overlap)return placed(pieces,cells[from].x0);
     figures=undefined;
    }
