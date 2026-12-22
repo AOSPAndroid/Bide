@@ -6,6 +6,7 @@ import type {TextRegion} from './text-regions';
 import {useEffect,useRef,useState} from 'react';
 import {bundledOcrLanguages,defaultOcrLanguages,languageLabel,type OcrLanguage} from './ocr-languages';
 import {aiLettersServer,setAiLettersServer,serverHost} from './ai-letters';
+import {HOSTED_BUILD} from './build-flags';
 
 export type OcrSettings={font:string;style:string;grouping:OcrGrouping;background:ReplacementBackground;color:string;padding:number;thorough:boolean;languages:string[];matchBlur:boolean;engine:'tesseract'|'paddle';aiSharpen:boolean;script:OcrScript|'auto';accurate:boolean;editMode:'letters'|'font'};
 export const defaultOcrSettings:OcrSettings={font:'Liberation Sans',style:'auto',grouping:'smart',background:'sampled',color:'#ffffff',padding:-1,thorough:false,languages:defaultOcrLanguages,matchBlur:true,engine:'paddle',aiSharpen:false,script:'auto',accurate:false,editMode:'letters'};
@@ -46,7 +47,7 @@ export default function TextDetectionBar({yourFonts=[],webFonts=[],onAddFont,ai,
    <label title="Original lettering keeps the scan pixels or exact embedded PDF font. New font explicitly allows a replacement typeface.">Edit with<select aria-label="Edit image text with" value={settings.editMode} onChange={e=>onChange({editMode:e.target.value as OcrSettings['editMode']})}>
     <option value="letters">{ocr?'Original letters':'Original PDF font'}</option><option value="font">New font</option>
    </select></label>
-  {ocr&&<AiLettersSetting/>}
+  {ocr&&!HOSTED_BUILD&&<AiLettersSetting/>}
   <label title="Smart splits large gaps such as avatar initials beside a message. Words lets you edit each word separately.">OCR selection<select aria-label="OCR selection grouping" value={settings.grouping} onChange={e=>onChange({grouping:e.target.value as OcrGrouping})}>
    <option value="smart">Smart groups</option><option value="words">Individual words</option><option value="lines">Whole lines</option>
   </select></label>

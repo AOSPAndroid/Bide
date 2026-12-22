@@ -3,6 +3,9 @@
 ## Unreleased — AI letters on this computer
 
 - Draw letters a line lacks in its own lettering, in the browser and on the visitor's graphics card, when the app carries the AI letters model. Nothing is uploaded; a server remains an option.
+- Hosted editions draw only in the browser: no server to set. Visitors download the model once (499 MB) from the address in `scripts/emuru-host.json`; until one is set, the build does not offer AI letters.
+- Ask only the first time. Once the model has worked on a device, a line that lacks a letter is redrawn directly. The download can be stopped, goes on after a dropped connection, and is kept.
+- Without a graphics card, use several processor threads (about 5 seconds a word instead of 20). Phones without WebGPU are not offered the model.
 - Offer it for a PDF's own text as well as scans. Letters found on other lines in the same font are used first; only the others are drawn. The old text is removed from the PDF and the new text is searchable.
 - Match the drawn letters to the line's sharpness and, in monospaced fonts, its pitch. Use only the requested word when the model draws more around it.
 - Add a French page, /fr/facture-factur-x/, and a three-step guide in French to a first Factur-X invoice.

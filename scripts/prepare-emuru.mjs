@@ -6,5 +6,7 @@ const from=process.argv[2];if(!from){console.error('Give the folder with the exp
 const names=['small.json',...['vae_encoder','text_encoder','cross_kv','decoder_step','vae_decoder'].flatMap(n=>[`${n}.onnx`,`${n}.onnx.data`])],to='public/ai/emuru',files={};
 await mkdir(to,{recursive:true});
 for(const name of names){await copyFile(join(from,name),join(to,name));const hash=createHash('sha256');for await(const chunk of createReadStream(join(to,name)))hash.update(chunk);files[name]={bytes:(await stat(join(to,name))).size,sha256:hash.digest('hex')};}
-await writeFile(join(to,'pack.json'),JSON.stringify({version:'q4-1',files},null,1)+'\n');
+const listed=JSON.stringify({version:'q4-1',files},null,1)+'\n';await writeFile(join(to,'pack.json'),listed);
+// The hosted site has only this list, with the address in emuru-host.json (vite.config.ts).
+await writeFile('scripts/emuru-pack.json',listed);
 console.log(`AI letters model ready: ${Math.round(Object.values(files).reduce((s,f)=>s+f.bytes,0)/1e6)} MB in ${to}`);

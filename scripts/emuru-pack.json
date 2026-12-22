@@ -1,0 +1,49 @@
+{
+ "version": "q4-1",
+ "files": {
+  "small.json": {
+   "bytes": 219874,
+   "sha256": "2ccb528471690655e29b5b7b26108142865597910fff154eb0c15d4b896fee62"
+  },
+  "vae_encoder.onnx": {
+   "bytes": 88085,
+   "sha256": "981a4b09610c89bd214b2ac41b917b886561d27f7e59b0ab26cc2b5da314e156"
+  },
+  "vae_encoder.onnx.data": {
+   "bytes": 22457728,
+   "sha256": "be2ed5c980ba8ecb913db4372e03798e5c02894ddc5703030c9bb862336daef0"
+  },
+  "text_encoder.onnx": {
+   "bytes": 421830,
+   "sha256": "680430d54cb4e8ed0c4f12804876d2fd54d745bbf7e7d7f9c46654b83966d2f2"
+  },
+  "text_encoder.onnx.data": {
+   "bytes": 190318592,
+   "sha256": "3247a087eeda642e6f796fa958dbf37bb51ec2c5b5c9ee2fd5e5957e5e67f58c"
+  },
+  "cross_kv.onnx": {
+   "bytes": 38655,
+   "sha256": "ed53f40a6f830c8e92f4b00d1fecc04ab3ed91a333aac7be0bea75301e35a41b"
+  },
+  "cross_kv.onnx.data": {
+   "bytes": 31457280,
+   "sha256": "c5791b2be71652a1b6ca5c1c0ec2240ad8f706115d537105df9892b7eac992ea"
+  },
+  "decoder_step.onnx": {
+   "bytes": 655960,
+   "sha256": "11fa1545efff695ada40d6d80009a29f858cf4af3facba7f1ca6b1eef83eb43b"
+  },
+  "decoder_step.onnx.data": {
+   "bytes": 220208128,
+   "sha256": "ce04a76abf0eb63832631267af578cd54654c96fdb6af6faf3614afae18e8ed5"
+  },
+  "vae_decoder.onnx": {
+   "bytes": 106510,
+   "sha256": "f77ad750bf7e980f9db97dd7ef3d6f7978a85decda231d6dc4fbc0b1a535437c"
+  },
+  "vae_decoder.onnx.data": {
+   "bytes": 33364096,
+   "sha256": "d1a78ff6e11a6ba22ab6cb63169486ac9e384b97b0603f3a0515cd77493f7005"
+  }
+ }
+}

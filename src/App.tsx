@@ -18,8 +18,9 @@ import {createMask,combineMasks,invertMask,featherMask,growMask,smoothMask,color
 import {polygonMask,samplePage,scaledMask,maskedCutout,layerMaskFromPage,hasLayerMask,maskSize,blankLayerMask,invertLayerMask} from './selection-canvas';
 import {planOcrReplacement,lettersNote,LetteringError,type OcrEdit} from './ocr-replace';
 import type {LetterFace,AiLetters} from './detected-text';
-import {aiLettersServer,serverHost} from './ai-letters';
-import {aiRedraw,redrawnPdfLine} from './ai-redraw';
+import {serverHost} from './ai-letters';
+import {aiRedraw,redrawnPdfLine,redrawServer} from './ai-redraw';
+import type {EmuruHere} from './browser/emuru';
 import {readDataUrl,parseProject,imageFilePage,exportPayload} from './project-io';
 import {EditTextDialog,InlineTextEdit,FindReplaceDialog,ProofreadDialog,findMatches,replaceText} from './TextEditDialogs';
 import {Textbox} from './text-appearance';
@@ -174,8 +175,8 @@ export default function App() {
   // The dialog, opened on a line (with the text typed so far, and why it could not be applied).
   const openTextEdit=(region:TextRegion|null,{draft,refusal=''}:{draft?:string;refusal?:string}={})=>{setTextDraft(draft);setTextEditRefusal(refusal);setTextEdit(region);};
   // The size of the AI letters model when this copy of the app carries it (asked once a line is refused).
-  const [aiHere,setAiHere]=useState<number>();
-  useEffect(()=>{if(textEditRefusal&&aiHere===undefined)void import('./browser/emuru').then(m=>m.emuruSize()).then(setAiHere).catch(()=>{});},[textEditRefusal]);
+  const [aiHere,setAiHere]=useState<EmuruHere>(),[stopBusy,setStopBusy]=useState<()=>void>();
+  useEffect(()=>{if(textEditRefusal)void import('./browser/emuru').then(m=>m.emuruHere()).then(setAiHere).catch(()=>{});},[textEditRefusal]);
   const [inlineEdit,setInlineEdit]=useState<{region:TextRegion;caret:number}|null>(null);
   // A line typed in where it stands is applied as from the dialog; when it
   // cannot be, the dialog opens with the text typed and the reason.
@@ -523,6 +524,7 @@ export default function App() {
       if(own){refusalSeen.current='';await editDetectedText(region,{text,allowNewFont:true,note:`The PDF held only some letters of ${own}; the line is set again in Bide's full ${own}. Undo restores the original.`});return;}
       if(ocr.editMode==='font')await editDetectedText(region,{text,note:`${why} New font was explicitly selected; the line is now an editable text box.`});
       // Said in the still-open dialog, beside its New font text box choice.
+      else if(/has no “/.test(why))await redrawOrRefuse(region,text,why);
       else refuse(why);
     }
   }
@@ -556,10 +558,18 @@ export default function App() {
       for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,100));try{await canvasLoad.current;}catch{}const again=found();if(again&&canvas.current!.getActiveObject()!==again){canvas.current!.setActiveObject(again);canvas.current!.requestRenderAll();}if(again&&i>4)break;}}
   };
   const convertAllDetectedText=async()=>{if(ocr.editMode!=='font'){fail(new Error('Convert all creates new font text. Choose New font explicitly in OCR settings first.'));return;}await replaceOcrRegions(textRegions.filter(r=>r.kind==='ocr').map(region=>({region})),{letters:false,done:(_,n)=>`${n} text regions are now crisp editable text. Undo restores the original.`});};
-  const editRegionText=async(region:TextRegion,text:string)=>{if(region.kind==='pdf'){await editPdfText(region,text);return;}setTextEditRefusal('');if(await replaceOcrRegions([{region,text}],{letters:true,done:lettersNote,refused:refuse}))setTextEdit(null);};
+  const editRegionText=async(region:TextRegion,text:string)=>{if(region.kind==='pdf'){await editPdfText(region,text);return;}setTextEditRefusal('');let why='';if(await replaceOcrRegions([{region,text}],{letters:true,done:lettersNote,refused:w=>{why=w;}}))setTextEdit(null);else if(why)await redrawOrRefuse(region,text,why);};
+  // Once the AI letters model is on this device, a line that lacks a letter is redrawn without asking again.
+  async function redrawOrRefuse(region:TextRegion,text:string,why:string){
+    refusalSeen.current=why;const here=redrawServer()?undefined:await import('./browser/emuru').then(m=>m.emuruHere()).catch(()=>undefined);
+    if(here?.ready){refusalSeen.current='';await editRegionWithAi(region,text);}else refuse(why);
+  }
   // Missing letters redrawn by AI after a refusal (ai-redraw.ts).
   const editRegionWithAi=async(region:TextRegion,text:string)=>{
-    setTextEditRefusal('');const {ai,failed,note}=aiRedraw(region,setBusy);
+    setTextEditRefusal('');const abort=new AbortController(),{ai,failed,note}=aiRedraw(region,setBusy,abort.signal);setStopBusy(()=>()=>abort.abort());
+    try{await redrawRegion(region,text,ai,failed,note);}finally{setStopBusy(undefined);}
+  };
+  const redrawRegion=async(region:TextRegion,text:string,ai:AiLetters,failed:()=>string,note:ReturnType<typeof aiRedraw>['note'])=>{
     if(region.kind==='ocr'){if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>note(aiDrawn,lettersNote(l,f,b)),refused:why=>refuse(failed()||why)}))setTextEdit(null);return;}
     const {source,...rest}=page,c=canvas.current;if(busy||loading.current||!c||!source)return;setBusy('Reading this line’s letters…');
     try{
@@ -1368,14 +1378,14 @@ export default function App() {
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast.text}{toast.action&&<button className="secondary" onClick={()=>{toast.action!.run();setToast(null);}}>{toast.action.label}</button>}</div>}
     {importNotice&&<ModalShell title="PSD import details" close={()=>setImportNotice('')}><p className="notice">{importNotice}</p><div className="dialog-actions"><button className="primary" onClick={()=>setImportNotice('')}>Continue editing</button></div></ModalShell>}
     {passwordPrompt&&<ModalShell title="Unlock PDF" close={()=>passwordPrompt.resolve(null)}><PasswordForm key={String(passwordPrompt.incorrect)} name={passwordPrompt.name} incorrect={passwordPrompt.incorrect} onSubmit={passwordPrompt.resolve}/></ModalShell>}
-    {(busy||initializing)&&!passwordPrompt&&<div className="busy-overlay" role="status"><span className="spinner"/><span>{busy||'Restoring workspace…'}</span></div>}
+    {(busy||initializing)&&!passwordPrompt&&<div className="busy-overlay" role="status"><span className="spinner"/><span>{busy||'Restoring workspace…'}</span>{stopBusy&&<button className="secondary" onClick={stopBusy}>Stop</button>}</div>}
     {draggingFile&&<div className="drop-overlay" onDragLeave={()=>setDraggingFile(false)}><FolderOpen size={40}/><h2>Drop files into your workspace</h2><p>{HOSTED_BUILD?'PDFs, images, text, or a .bide project':'PDFs, images, Office documents, or a .bide project'}</p></div>}
     {(modal==='watermark'||modal==='numbers')&&<ModalShell title={modal==='watermark'?'Add watermarks':'Add page numbers'} close={()=>setModal(null)}><StampForm kind={modal} onApply={applyStamp}/></ModalShell>}
     {modal==='crop'&&<ModalShell title="Crop page" close={()=>setModal(null)}><CropForm width={page.width} height={page.height} onApply={crop=>runExport({format:'pdf',range:String(project.pages.findIndex(p=>p.id===pageId)+1),crop,reimport:true})}/></ModalShell>}
     {modal==='signature'&&<ModalShell title="Your signature, your way" close={()=>{signaturePlacement.current=null;setPlacingSignature(false);setModal(null);}}><Signature placing={placingSignature} onAdd={(value,drawn,inkColor,ink)=>void placeSignature(value,drawn,inkColor,ink)}/></ModalShell>}
     {modal==='new'&&<ModalShell title="Start with a blank canvas" close={()=>setModal(null)}><p className="muted">Create a document, a design, or something in between. Your previous workspace remains available with Undo.</p><label className="stacked-label">Document name<input value={newName} onChange={e=>setNewName(e.target.value)}/></label><div className="preset-grid">{[{name:'A4 document',w:595,h:842,detail:'210 × 297 mm'},{name:'US Letter',w:612,h:792,detail:'8.5 × 11 in'},{name:'Square canvas',w:1080,h:1080,detail:'1080 × 1080'},{name:'Presentation',w:1280,h:720,detail:'16:9 landscape'}].map(p=><button className={newWidth===p.w&&newHeight===p.h?'active':''} key={p.name} onClick={()=>{setNewWidth(p.w);setNewHeight(p.h);}}><FileText size={22}/><strong>{p.name}</strong><span>{p.detail}</span></button>)}</div><div className="field-grid"><Field label="Width" value={newWidth} min={50} max={5000} onChange={setNewWidth}/><Field label="Height" value={newHeight} min={50} max={5000} onChange={setNewHeight}/></div><p className="fine-print">PDF dimensions use points (72 points = 1 inch).</p><div className="dialog-actions"><button className="secondary" onClick={()=>setModal(null)}>Cancel</button><button className="primary" onClick={()=>{const p=blankPage(newWidth,newHeight);p.name='Page 1';commit({version:1,name:newName||'Untitled',pages:[p],sources:{}},true);setPageId(p.id);setModal(null);}}>Create document<ArrowUpRight size={15}/></button></div></ModalShell>}
     {modal==='readtext'&&<SelectedTextDialog result={selectedTextRead} close={closeSelectedText} retry={()=>void readSelectionText()}/>}
-    {textEdit&&<EditTextDialog region={textEdit} initial={textDraft} pending={!!busy} loading={loading.current} close={()=>{if(!busy)setTextEdit(null);}} apply={text=>editRegionText(textEdit,text)} asTextbox={textEdit.kind==='pdf'?text=>{void editDetectedText(textEdit,{text,allowNewFont:true});}:undefined} refusal={textEditRefusal} useFont={textEdit.kind==='ocr'?text=>void editRegionInFont(textEdit,text):undefined} useAi={aiLettersServer()?{host:serverHost(aiLettersServer()!),run:text=>void editRegionWithAi(textEdit,text)}:aiHere?{size:aiHere,run:text=>void editRegionWithAi(textEdit,text)}:undefined}/>}
+    {textEdit&&<EditTextDialog region={textEdit} initial={textDraft} pending={!!busy} loading={loading.current} close={()=>{if(!busy)setTextEdit(null);}} apply={text=>editRegionText(textEdit,text)} asTextbox={textEdit.kind==='pdf'?text=>{void editDetectedText(textEdit,{text,allowNewFont:true});}:undefined} refusal={textEditRefusal} useFont={textEdit.kind==='ocr'?text=>void editRegionInFont(textEdit,text):undefined} useAi={redrawServer()?{host:serverHost(redrawServer()!),run:text=>void editRegionWithAi(textEdit,text)}:aiHere?{here:aiHere,run:text=>void editRegionWithAi(textEdit,text)}:undefined}/>}
     {colorRange&&<ColorRangeDialog initial={color} preview={previewColorRange} apply={()=>{setColorRange(null);setTool(t=>['marquee','lasso','wand','object'].includes(t)?t:'wand');}} close={()=>{setRegion(colorRange.before);setColorRange(null);}}/>}
     {modal==='imagesize'&&<ImageSizeDialog width={page.width} height={page.height} close={()=>setModal(null)} apply={resizeImage}/>}
     {modal==='canvassize'&&<CanvasSizeDialog width={page.width} height={page.height} close={()=>setModal(null)} apply={resizeCanvas}/>}

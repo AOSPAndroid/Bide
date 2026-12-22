@@ -2,7 +2,18 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import {discoveryPlugin} from './scripts/discovery-plugin.mjs';
 import {splitLargeFiles, stageDemoLama} from './scripts/stage-ai-models.mjs';
-import {cp, mkdir, readdir, rm} from 'node:fs/promises';
+import {cp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+// AI letters on the hosted site: visitors download the model (499 MB) from the
+// address in scripts/emuru-host.json, or VITE_EMURU_URL. The site itself holds
+// only the list of its files, with their SHA-256. No address: not offered.
+async function hostEmuru(dir:string,address=''){
+  const base=address||JSON.parse(await readFile('scripts/emuru-host.json','utf8')).base;
+  await rm(`${dir}/ai/emuru`,{recursive:true,force:true});
+  if(!base){console.warn('AI letters: no model address (scripts/emuru-host.json), so this build does not offer them.');return;}
+  if(!/^(https:\/\/|http:\/\/127\.0\.0\.1:).+\/$/.test(base))throw new Error('The AI letters model address must be HTTPS and end with a slash.');
+  await mkdir(`${dir}/ai/emuru`,{recursive:true});
+  await writeFile(`${dir}/ai/emuru/pack.json`,JSON.stringify({...JSON.parse(await readFile('scripts/emuru-pack.json','utf8')),base}));
+}
 // The iOS/Android app bundle keeps the models every scan needs; the others
 // (object removal, background removal, high-accuracy OCR, page flattening,
 // other alphabets) are fetched from the bide server on first use.
@@ -30,8 +41,7 @@ export default defineConfig(({mode,command}) => {
     // Keep the complete on-origin paid engines, but omit unsupported Office files.
     // A local edition's assets may also exist in public; never copy those blindly.
     for (const name of ['licenses','favicon.svg','brand-logo.svg',...homeScreen,'_headers','ocr','ai','fonts']) await cp(`public/${name}`, `dist-saas/${name}`, {recursive:true});
-    // The AI letters model (499 MB, optional) is not deployed with the site.
-    await rm('dist-saas/ai/emuru',{recursive:true,force:true});
+    await hostEmuru('dist-saas',env.VITE_EMURU_URL);
     await splitLargeFiles('dist-saas/ai/models');
   }}] : []), ...(mode === 'demo' ? [{name:'bide-demo-assets', async closeBundle() {
     // LaMa's verified prepared output stays on-origin to avoid a large upstream
@@ -45,7 +55,7 @@ export default defineConfig(({mode,command}) => {
     await cp('public/ai/ort','out/ai/ort',{recursive:true});
     await mkdir('out/ai/models',{recursive:true});
     for(const script of ['latin','cyrillic','greek','arabic','korean','cjk'])await cp(`public/ai/models/ppocr-${script}-dict.json`,`out/ai/models/ppocr-${script}-dict.json`);
-    if(command==='build')await stageDemoLama('public/ai','out/ai');
+    if(command==='build'){await stageDemoLama('public/ai','out/ai');await hostEmuru('out',env.VITE_EMURU_URL);}
   }}] : []), ...(publicSite ? [discoveryPlugin(mode,env)] : [])],
   build: {target:'esnext',outDir:mode === 'demo' ? 'out' : mode === 'saas' ? 'dist-saas' : mode === 'app' ? 'dist-app' : 'dist'},
   // Lazily imported deps are listed so the dev server doesn't reload the page mid-session on first use.

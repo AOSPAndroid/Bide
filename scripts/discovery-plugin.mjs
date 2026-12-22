@@ -46,6 +46,8 @@ export function discoveryPlugin(mode, env = {}) {
             if (pathname === '/app') {res.writeHead(308,{Location:`/app/${new URL(req.url, 'http://localhost').search}`});res.end();return;}
             const original = await readFile(resolve('index.html'),'utf8');
             const html = await server.transformIndexHtml('/app/', original);
+            // As on the hosted site (public/_headers): isolated, so the engines may use several threads.
+            for (const [name, value] of Object.entries(server.config.server.headers ?? {})) res.setHeader(name, value);
             res.setHeader('Content-Type','text/html; charset=utf-8');
             res.end(req.method === 'HEAD' ? '' : html);return;
           }

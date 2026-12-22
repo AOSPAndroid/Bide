@@ -15,7 +15,7 @@ async function slip(){
  return Buffer.from(await pdf.save());
 }
 const stand=font=>`
-window.__asked=[];export const emuruSize=async()=>499000000;export const emuruBackend='stand-in';
+window.__asked=[];export const emuruHere=async()=>({bytes:499000000,slow:false,ready:!!window.__ready});export const emuruBackend='stand-in';
 export async function drawHere(style,styleText,text){
  window.__asked.push({styleText,text});const f=await new FontFace('Stand-in',Uint8Array.from(atob('${font}'),c=>c.charCodeAt(0)).buffer).load();document.fonts.add(f);
  const d=style.getContext('2d').getImageData(0,0,style.width,style.height).data;let top=-1,bottom=-1;for(let y=0;y<style.height;y++)for(let x=0;x<style.width;x++)if(d[(y*style.width+x)*4]<128){if(top<0)top=y;bottom=y;break;}
@@ -37,12 +37,12 @@ test('a letter a PDF\'s font lacks is redrawn on this computer; the old text lea
   const objects=()=>page.evaluate(async()=>(await (await import('/src/model.ts')).restoreLocal()).pages[0].canvas.objects??[]);
   const refuse=async()=>{await line.waitFor({timeout:120000});await line.press('Enter');await page.getByLabel('New text').fill('69003 LYON CEDEX');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').getByText(/no “X”/).waitFor({timeout:60000});};
   await refuse();await page.locator('.ai-letters-consent').waitFor();const consent=await page.locator('.ai-letters-consent').innerText();
-  assert.match(consent,/on this computer\. Nothing is uploaded\..*499 MB/);assert.equal((await objects()).length,0);
+  assert.match(consent,/on this device\. Nothing is uploaded\..*499 MB/);assert.equal((await objects()).length,0);
   // A drawing that cannot be read as asked changes nothing.
   await page.evaluate(()=>{window.__garbage=true;});await page.getByRole('button',{name:'Redraw with AI'}).click();
   await page.locator('.lettering-refusal',{hasText:/AI letters model/}).waitFor({timeout:120000});assert.equal((await objects()).length,0);
   await page.evaluate(()=>{window.__garbage=false;});await page.getByRole('button',{name:'Redraw with AI'}).click();
-  await page.getByText('redrawn in its lettering by AI letters on this computer',{exact:false}).waitFor({timeout:120000});
+  await page.getByText('redrawn in its lettering by AI letters on this device',{exact:false}).waitFor({timeout:120000});
   assert.deepEqual((await page.evaluate(()=>window.__asked)).at(-1),{styleText:'69003 LYON',text:'CEDEX'});
   let made=[];for(let i=0;i<100&&!made.length;i++){made=await objects();await page.waitForTimeout(100);}
   assert.equal(made.length,1);assert.equal(made[0].editedText,'69003 LYON CEDEX');assert.deepEqual(made[0].aiDrawn,['X'],'C, E and D come from the page\'s other lines');
@@ -58,6 +58,12 @@ test('a letter a PDF\'s font lacks is redrawn on this computer; the old text lea
   assert.ok(Math.abs(now.m/was.m-1)<.05&&Math.hypot(now.x-was.x,now.y-was.y)<.25,`the line's own letters: ${JSON.stringify([was,now])}`);
   const x=inkOf(after,70+15*pitch-1,top,72+16*pitch,bottom);assert.ok(Math.abs(x.x-(70+15.5*pitch))<1,`the X is in its place (${x.x})`);
   await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await line.waitFor({timeout:60000});
+  // Once the model is here and has worked, the same edit needs no second question.
+  await page.evaluate(()=>{window.__ready=true;});const asked=await page.evaluate(()=>window.__asked.length);
+  await line.press('Enter');await page.getByLabel('New text').fill('69003 LYON CEDEX');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await page.waitForFunction(n=>window.__asked.length>n,asked,{timeout:120000});
+  await page.waitForFunction(async()=>((await (await import('/src/model.ts')).restoreLocal()).pages[0].canvas.objects??[]).length===1,null,{timeout:120000});
+  assert.equal(await page.evaluate(()=>window.__asked.length),asked+1);assert.equal(await page.locator('.lettering-refusal').count(),0);
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[],'nothing leaves this computer');
  }finally{await browser.close();await server.close();}
 });
