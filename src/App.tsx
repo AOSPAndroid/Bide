@@ -202,7 +202,7 @@ export default function App() {
       if(Array.isArray(value)){
         const styles=value.filter(s=>typeof s?.name==='string'&&typeof s?.color==='string'&&/^#[0-9a-f]{6}$/i.test(s.color)).slice(0,24);
         // Migrate only the old factory palette; keep every user-created palette.
-        const factory=[['Barclays blue','#00aeef'],['Navy','#00395d'],['White','#ffffff']];
+        const factory=[['Sky blue','#00aeef'],['Navy','#00395d'],['White','#ffffff']];
         if(styles.length===factory.length&&styles.every((s,i)=>s.name===factory[i][0]&&s.color.toLowerCase()===factory[i][1]))return defaults;
         return styles;
       }

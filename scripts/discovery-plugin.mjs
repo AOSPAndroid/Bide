@@ -26,7 +26,7 @@ export function discoveryOptions(mode, env = {}) {
 
 export function editorHtml(html, options) {
   return html.replace(/<title>[\s\S]*?<\/title>/i, '<title>Bide editor — PDF, images &amp; documents</title>')
-    .replace('<head>', `<head><base href="/"><meta name="robots" content="noindex,follow"><meta name="description" content="Open the Bide document editor. Edit, merge and compress PDFs on your device."><link rel="canonical" href="${escaped(options.origin)}/app/">`)
+    .replace('<head>', `<head><base href="/"><meta name="robots" content="noindex,follow"><meta name="description" content="Open the Bide document editor. Edit, merge and compress PDFs on your device."><link rel="canonical" href="${escaped(options.origin)}/app/"><script src="/isolate.js"></script>`)
     .replace('</head>', `<script id="bide-measurement-config" type="application/json">${json({measurementId:options.gaMeasurementId,page:'app'})}</script><script defer src="/measurement.js"></script></head>`);
 }
 
@@ -73,7 +73,8 @@ export function discoveryPlugin(mode, env = {}) {
       await mkdir(join(outDir,'app'),{recursive:true});
       await writeFile(join(outDir,'app/index.html'),html);
       await writeMarketingSite({...options,outDir});
-      await cp('public/measurement.js',join(outDir,'measurement.js'));
+      for (const name of ['measurement.js','isolate.js']) await cp(`public/${name}`,join(outDir,name));
+      await writeFile(join(outDir,'.nojekyll'),'');
       const key=defaults.indexNowKey;
       if (!/^[a-zA-Z0-9-]{8,128}$/.test(key)) throw new Error('Invalid public IndexNow ownership key.');
       await writeFile(join(outDir,`${key}.txt`),key);

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 export const MARKETING_ROUTES = ['/', '/pdf-editor/', '/merge-pdf/', '/compress-pdf/', '/fr/facture-factur-x/', '/pricing/', '/privacy/', '/help/'];
 const SOURCE = 'https://github.com/AOSPAndroid/Bide';
 const DOWNLOAD = `${SOURCE}/releases/latest/download/bide-browser.zip`;
-const fallbackOrigin = 'https://bide-demo.daaalil.chatgpt.site';
+const fallbackOrigin = 'https://aospandroid.github.io';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const json = value => JSON.stringify(value).replace(/</g, '\\u003c');
 const arrow = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';

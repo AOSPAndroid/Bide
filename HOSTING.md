@@ -111,9 +111,9 @@ The earlier Python prototype remains in the source project for reference. The ne
 
 The paid, sign-in version is built with `npm run build:saas` and needs the licence server in `cloud/`. See [cloud/README.md](cloud/README.md) for Stripe, email, keys and deployment.
 
-## Public Sites demo
+## Public demo
 
-The demo at https://bide-demo.daaalil.chatgpt.site serves `out/`, built with Vite mode `demo`. `npm run build` produces both the full local `dist/` and the hosted `out/`; `npm run build:demo` rebuilds only the demo. The `.openai/hosting.json` manifest identifies this Site.
+The demo at https://aospandroid.github.io serves `out/`, built with Vite mode `demo`. `npm run build` produces both the full local `dist/` and the hosted `out/`; `npm run build:demo` rebuilds only the demo. `out/` is published as it is to the `AOSPAndroid/aospandroid.github.io` repository (GitHub Pages). GitHub Pages does not send the headers of `_headers`; `isolate.js` adds them in the browser. (`.openai/hosting.json` belongs to the earlier address on Sites.)
 
 The demo bundles PDF/image tools. It excludes the Office runtime: soffice.wasm and soffice.data exceed Cloudflare Static Assets' 25 MiB per-file limit. Office imports show an immediate local-edition explanation rather than attempting a missing download. The regular local build keeps Office support. Static isolation headers are in `_headers`. No documents, credentials, autosaves or local runtime state are deployed. Public access lets anyone visit the app, not other visitors' documents.
 
