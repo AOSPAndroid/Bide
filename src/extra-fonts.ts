@@ -180,6 +180,8 @@ export async function ensureExtraFont(family:string){
  if(!complete(current))await registerFontFaces(current.item.family,current.records,current.item.origin,{sourceFamily:current.item.sourceFamily});
  return true;
 }
+// The files of the user's own fonts in one style, for a letter a PDF's font lacks.
+export const ownFontFiles=(style:FaceStyle)=>[...extras.values()].filter(r=>r.item.origin==='yours').flatMap(r=>{const face=r.records.find(f=>styles(f).includes(style));return face?[{family:r.item.family,bytes:face.bytes,variable:face.variable}]:[];});
 export async function removeFont(family:string){
  const current=extras.get(key(family));extras.delete(key(family));if(current)for(const face of current.faces.values())document.fonts.delete(face);
  const {cache}=await import('fabric');cache.clearFontCache(family);

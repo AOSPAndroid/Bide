@@ -9,7 +9,7 @@
 import {STD_KERNS} from './std-kerns';
 import * as mupdf from 'mupdf';
 import {tokenize,parseOps,parseToUnicode,codesOf,placeGlyphs,showOp,splitEdit,alignsRight,type Val,type Kern,type Placed,type Box} from '../pdf-content';
-import {chooseDonor,isFillFont,type Donor,type DonorFile} from './pdf-donor';
+import {chooseDonor,isFillFont,shapesOf,type Donor,type DonorFile,type Shape} from './pdf-donor';
 import type {TextRegion} from '../text-regions';
 
 export class Unsafe extends Error{}
@@ -219,6 +219,8 @@ function usedElsewhere(doc:mupdf.PDFDocument,index:number,nums:Set<number>){
  return hit;
 }
 
+// No font close enough; `shapes`: the line's own letters, to look for one by.
+export class NoDonor extends Unsafe{constructor(message:string,readonly shapes:Shape[]){super(message);}}
 // `added`: the letters set in another font, and which.
 export type Prediction={glyphs:{u:string;x:number;y:number}[];box:Box;added?:{letters:string[];font:string}};
 // A new character: a code of the line's own font, or a glyph of the donor's.
@@ -265,7 +267,7 @@ export async function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,i
    if(lacking.length){
     probe(pdoc,f,[...f.used.keys()],true);const own=new Map<string,{code:number;w:number}>();for(const c of f.used.keys()){const g=f.info.get(c);if(g?.ink&&Array.from(g.u).length===1&&!own.has(g.u))own.set(g.u,{code:c,w:g.w});}
     donor=await chooseDonor(pdoc,f.num,f.size,own,lacking,donors,limit);
-    if(!donor)throw new Unsafe(`This PDF's font has no “${lacking[0]}”, and no font here comes close enough to its letters to add ${lacking.length>1?'them':'it'}.`);
+    if(!donor)throw new NoDonor(`This PDF's font has no “${lacking[0]}”, and no font here comes close enough to its letters to add ${lacking.length>1?'them':'it'}.`,shapesOf(pdoc,f.num,f.size,own));
    }
   }
   const sets=fresh.map((u):Letter=>{const code=choices.get(u);return code===undefined?{u,code:donor!.gid(u),w:donor!.width(u),size:Math.round(lead.size*donor!.ratio*1e3)/1e3,donor:true}:{u:f.info.get(code)!.u,code,w:f.info.get(code)!.w,size:lead.size,donor:false};});

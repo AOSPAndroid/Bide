@@ -7,8 +7,10 @@
 import * as mupdf from 'mupdf';
 import {letterFit,coverMass,telling,type Cover} from '../letter-match';
 import {mostLike} from '../letter-compose';
+import {describeGlyph} from '../web-fonts';
 
-export type DonorFile={family:string;style:string;data:string};
+// `weight`: the weight to take from a variable font (font-instance.ts).
+export type DonorFile={family:string;style:string;data:string;weight?:number};
 export type Donor={name:string;font:mupdf.Font;ratio:number;mismatch:number;gid:(ch:string)=>number;width:(ch:string)=>number;kern:(left:string,right:string)=>number;embed:(doc:mupdf.PDFDocument,chars:string[])=>mupdf.PDFObject};
 export const FILL_TAG='BIDEAA+';
 export const isFillFont=(name:string)=>name.startsWith(FILL_TAG);
@@ -33,7 +35,16 @@ export function fontCovers(scratch:mupdf.PDFDocument,num:number,size:1|2,codes:n
 const donorCovers=(font:mupdf.Font,chars:string[],em:number)=>sheet(chars.length,d=>{const text=new mupdf.Text();try{chars.forEach((ch,i)=>text.showGlyph(font,[em,0,0,-em,i*W+12,UP],font.encodeCharacter(ch.codePointAt(0)!),ch.codePointAt(0)!));d.fillText(text,mupdf.Matrix.identity,mupdf.ColorSpace.DeviceGray,[0],1);}finally{text.destroy();}});
 // How tall a letter stands, in fractions of a row (an edge row counts by its ink).
 const tall=(c:Cover)=>{let h=0;for(let y=0;y<c.height;y++){let m=0;for(let x=0;x<c.width;x++)m=Math.max(m,c.data[y*c.width+x]);h+=m;}return h;};
+type Shaper={unitsPerEm:number;layout:(s:string)=>{positions:{xAdvance:number}[];glyphs:{advanceWidth:number}[]}};
 const bytesOf=(b64:string)=>Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+
+// The PDF font's own letters as the index of open fonts describes them
+// (web-fonts.ts), to find the font by its shapes when its name does not tell.
+export type Shape={ch:string;cells:number[];aspect:number};
+export function shapesOf(scratch:mupdf.PDFDocument,num:number,size:1|2,own:Map<string,{code:number}>):Shape[]{
+ const chars=[...own.keys()].filter(ch=>/^[a-zA-Z0-9]$/.test(ch)).slice(0,48);if(!chars.length)return [];
+ return fontCovers(scratch,num,size,chars.map(ch=>own.get(ch)!.code)).flatMap((c,i)=>{const d=describeGlyph(c.data,c.width,c.height);return d?[{ch:chars[i],cells:[...d.cells],aspect:d.aspect}]:[];});
+}
 
 // The closest of `files` able to draw `missing`. `own`: the characters the
 // PDF's font has, with their codes. Undefined when none is close enough, or
@@ -41,24 +52,24 @@ const bytesOf=(b64:string)=>Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
 export async function chooseDonor(scratch:mupdf.PDFDocument,num:number,size:1|2,own:Map<string,{code:number;w:number}>,missing:string[],files:DonorFile[],limit=DONOR_LIMIT):Promise<Donor|undefined>{
  const chars=[...new Set(missing.flatMap(ch=>mostLike(ch,[...own.keys()].filter(telling),6)))].slice(0,12);if(chars.length<2)return undefined;
  const letters=[...own.keys()].filter(ch=>/[\p{L}\p{N}]/u.test(ch)),mine=fontCovers(scratch,num,size,chars.map(ch=>own.get(ch)!.code)),mean=(v:number[])=>v.reduce((a,b)=>a+b,0)/v.length;
- let best:{twin:boolean;file:DonorFile;font:mupdf.Font;ratio:number;mismatch:number;cost:number;bytes:Uint8Array}|undefined;
+ let best:{twin:boolean;file:DonorFile;font:mupdf.Font;ratio:number;mismatch:number;cost:number;bytes:Uint8Array;shaper?:Shaper}|undefined;
  for(const file of files){
-  let font:mupdf.Font;const bytes=bytesOf(file.data);try{font=new mupdf.Font(`${file.family} ${file.style}`,bytes);}catch{continue;}
+  let font:mupdf.Font,bytes=bytesOf(file.data),shaper:Shaper|undefined;try{if(file.weight){const {weightInstance}=await import('./font-instance'),one=weightInstance(bytes,file.weight,[...missing,...own.keys()]);if(!one)continue;({bytes,shaper}=one);}font=new mupdf.Font(`${file.family} ${file.style}`,bytes);}catch{continue;}
   if([...missing,...chars].some(ch=>!font.encodeCharacter(ch.codePointAt(0)!)))continue;
   // The size at which its letters stand as tall as the PDF's (metric twins: the same).
   // A metric twin (Liberation Sans for Arial, Carlito for Calibri) shares every width: same size, and no closer font exists.
   const twin=letters.length>4&&letters.every(ch=>Math.abs(font.advanceGlyph(font.encodeCharacter(ch.codePointAt(0)!),0)*1000-own.get(ch)!.w)<=2),first=donorCovers(font,chars,EM);let ratio=twin?1:Math.exp(mean(first.map((c,i)=>Math.log(Math.max(1,tall(mine[i]))/Math.max(1,tall(c))))));
   if(ratio<.8||ratio>1.25)continue;if(Math.abs(ratio-1)<.008)ratio=1;
   const at=ratio===1?first:donorCovers(font,chars,EM*ratio),mismatch=mean(at.map((c,i)=>letterFit(mine[i],c).mismatch)),mass=Math.exp(mean(at.map((c,i)=>Math.log(Math.max(.1,coverMass(c))/Math.max(.1,coverMass(mine[i])))))),cost=mismatch+.5*Math.abs(Math.log(mass))-(twin?.15:0);
-  if(!best||cost<best.cost)best={twin,file,font,ratio,mismatch,cost,bytes};
+  if(!best||cost<best.cost)best={twin,file,font,ratio,mismatch,cost,bytes,shaper};
  }
  if(!best||best.mismatch>(best.twin?.35:limit))return undefined;
  const {font,ratio,mismatch,file,bytes}=best,name=`${file.family} ${file.style}`.replace(/ Regular$/,''),gid=(ch:string)=>font.encodeCharacter(ch.codePointAt(0)!);
  // Whole thousandths, rounded, as PDF producers write them.
  const width=(ch:string)=>Math.round(font.advanceGlyph(gid(ch),0)*1000);
  // The font's own kerning, for a page whose producer kerns.
- let shaper:{unitsPerEm:number;layout:(s:string)=>{positions:{xAdvance:number}[];glyphs:{advanceWidth:number}[]}}|undefined;
- try{const {default:fontkit}=await import('@pdf-lib/fontkit');shaper=fontkit.create(bytes) as unknown as typeof shaper;}catch{}
+ let shaper=best.shaper;
+ if(!shaper)try{const {default:fontkit}=await import('@pdf-lib/fontkit');shaper=fontkit.create(bytes) as unknown as Shaper;}catch{}
  return {name,font,ratio,mismatch,gid,width,
   kern:(l,r)=>{try{const run=shaper?.layout(l+r);return run&&run.glyphs.length===2?Math.round((run.positions[0].xAdvance-run.glyphs[0].advanceWidth)*1e6/shaper!.unitsPerEm)/1e3:0;}catch{return 0;}},
   embed:(doc,letters)=>{

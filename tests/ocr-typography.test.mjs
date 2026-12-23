@@ -160,3 +160,17 @@ test('unread symbols survive substitutions of adjacent characters, including bot
   assert.deepEqual(planGlyphEdit(read,cells,'').pieces,[]);
  }
 });
+
+test('a dash that touches the digits beside it is still read, and a letter\'s own bar is not one',()=>{
+ // [read, x0, x1 of the cell, boxes of ink]; x-height 10, baseline 20.
+ const touching=cells=>{const img=page(),glyphs=[];let text='';for(const [ch,x0,x1,...boxes] of cells){for(const b of boxes)ink(img,...b);if(ch){glyphs.push({ch,x0,x1,p:.9});text+=ch;}}return typesetRegions([{id:'t',text,left:9,top:6,width:80,height:14,background:'#ffffff',glyphs}],img)[0];};
+ const X=(x,w=7)=>[x,6,x+w,20],x=(at,w=7)=>[at,10,at+w,20];
+ const tail=[['1',47,55,X(48)],['a',55,63,x(56)],['c',63,71,x(64)]];
+ // The bar runs from the 0 to the 1 without a blank column, all of it in the 0's cell.
+ const inOne=touching([['1',10,19,X(11)],['0',19,38,X(20),[27,14,38,16]],['1',38,46,X(38)],...tail]);
+ assert.equal(inOne.text,'10–11ac');const at=inOne.glyphs.findIndex(g=>g.ch==='–');assert.ok(inOne.glyphs[at].x0>=26&&inOne.glyphs[at].x1<=39,JSON.stringify(inOne.glyphs[at]));assert.ok(inOne.glyphs[at-1].x1<=28,'the 0 keeps only its own ink');
+ // The same bar, cut in two by the border between the cells.
+ assert.equal(touching([['1',10,19,X(11)],['0',19,32,X(20),[27,14,38,16]],['1',32,46,X(38)],...tail]).text,'10–11ac');
+ // An H: two stems and a bar.
+ assert.equal(touching([['1',10,19,X(11)],['H',19,43,[20,6,23,20],[23,12,34,14],[34,6,37,20]],...tail]).text,'1H1ac');
+});

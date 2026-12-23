@@ -8,8 +8,8 @@ import * as mupdf from 'mupdf';
 import formFontUrl from './fonts/LiberationSans-Regular.ttf';
 
 import type {TextRegion} from '../text-regions';
-import {rewriteText,verifyRewrite,Unsafe} from './pdf-inplace';
-import {isFillFont,type DonorFile} from './pdf-donor';
+import {rewriteText,verifyRewrite,Unsafe,NoDonor} from './pdf-inplace';
+import {isFillFont,type DonorFile,type Shape} from './pdf-donor';
 // Export-only dependencies are loaded when conversion is requested.
 async function svgToPdf(...args:Parameters<typeof import('./svg-pdf').svgToPdf>){return (await import('./svg-pdf')).svgToPdf(...args);}
 
@@ -606,7 +606,7 @@ export async function removePdfText(source:string,index:number,regionId:string){
 
 // The line drawn again in its own font with `text` (see pdf-inplace.ts), as a
 // new source; or why it cannot be, for the text-box path.
-export async function replacePdfText(source:string,index:number,regionId:string,text:string,donors:DonorFile[]=[],limit?:number):Promise<{id:string;data:string;added?:{letters:string[];font:string}}|{fallback:string}>{
+export async function replacePdfText(source:string,index:number,regionId:string,text:string,donors:DonorFile[]=[],limit?:number):Promise<{id:string;data:string;added?:{letters:string[];font:string}}|{fallback:string;shapes?:Shape[]}>{
  const {regions}=detectPdfText(source,index),region=regions.find(r=>r.id===regionId);if(!region)throw new Error('Text changed. Select the detected text again.');
  const data=sources.get(source)!,doc=open(data) as mupdf.PDFDocument,scratch=open(data) as mupdf.PDFDocument,original=open(data) as mupdf.PDFDocument;let saved:mupdf.Document|undefined;
  try{
@@ -614,7 +614,7 @@ export async function replacePdfText(source:string,index:number,regionId:string,
   saved=open(bytes);if(saved.countPages()!==original.countPages())throw new Unsafe('The rewrite changed the pages.');
   const before=original.loadPage(index),after=saved.loadPage(index);try{verifyRewrite(before,after,region,predicted);}finally{before.destroy();after.destroy();}
   return {...await register(bytes),...(predicted.added?{added:predicted.added}:{})};
- }catch(e){if(e instanceof Unsafe)return {fallback:e.message};console.warn('In-place text edit failed:',e);return {fallback:'This line could not be rewritten safely.'};}
+ }catch(e){if(e instanceof Unsafe)return {fallback:e.message,...(e instanceof NoDonor?{shapes:e.shapes}:{})};console.warn('In-place text edit failed:',e);return {fallback:'This line could not be rewritten safely.'};}
  finally{saved?.destroy();original.destroy();scratch.destroy();doc.destroy();}
 }
 

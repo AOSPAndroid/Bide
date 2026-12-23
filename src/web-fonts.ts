@@ -107,6 +107,20 @@ function wantedFaces(index:Pick<Index,'revision'>,family:Family){
   return [{style:face.style,variable:!!info?.variable,source:sourceFor(index,family,face.file)}];
  });
 }
+// One file of an open font, checked against its pinned size and SHA-256.
+async function download(pin:WebFontSource,signal:AbortSignal,request:typeof fetch){
+ const url=`${BASE.endsWith('/')?BASE:BASE+'/'}${pin.revision}/${pin.licence}/${pin.slug}/${encodeURIComponent(pin.file)}`;
+ const response=await request(url,{signal,mode:'cors',credentials:'omit',referrerPolicy:'no-referrer'});if(!response.ok)throw new Error('The font could not be downloaded.');
+ const bytes=new Uint8Array(await response.arrayBuffer());signal.throwIfAborted();if(bytes.length!==pin.bytes||hex(await digest(bytes))!==pin.sha256)throw new Error('The font did not match its pinned size and SHA-256.');signal.throwIfAborted();return bytes;
+}
+// One style's file, for letters added to a PDF: they are embedded in it, so
+// the font is not registered, and a copy installed on the computer is no obstacle.
+const files=new Map<string,Promise<{bytes:Uint8Array;variable:boolean}|undefined>>();
+export function webFontFile(index:Pick<Index,'revision'>,family:Family,style:FaceStyle,request:typeof fetch=fetch,timeoutMs=FONT_DOWNLOAD_TIMEOUT_MS){
+ const face=family.faces.find(f=>f.style===style),pin=face&&sourceFor(index,family,face.file);if(!face||!validWebSource(pin))return Promise.resolve(undefined);
+ if(!files.has(pin.sha256)){const attempt=bounded(signal=>download(pin,signal,request),timeoutMs).then(bytes=>({bytes,variable:family.files[face.file].variable})).catch(()=>undefined);files.set(pin.sha256,attempt);void attempt.then(got=>{if(!got)files.delete(pin.sha256);});}
+ return files.get(pin.sha256)!;
+}
 async function acquire(family:string,sourceFamily:string,wanted:{style:FaceStyle;variable:boolean;source:WebFontSource}[],request:typeof fetch,timeoutMs:number){
  await protectInstalledFont(family);
  if(wanted.some(face=>!validWebSource(face.source))||!wanted.length||isProtectedFont(family))return false;
@@ -117,11 +131,7 @@ async function acquire(family:string,sourceFamily:string,wanted:{style:FaceStyle
   const attempt=bounded(async signal=>{
    const byFile=new Map<string,Promise<Uint8Array>>();
    const inputs:FontFaceInput[]=await Promise.all(wanted.map(async face=>{
-    const pin=face.source,id=JSON.stringify(pin);if(!byFile.has(id))byFile.set(id,(async()=>{
-     const url=`${BASE.endsWith('/')?BASE:BASE+'/'}${pin.revision}/${pin.licence}/${pin.slug}/${encodeURIComponent(pin.file)}`;
-     const response=await request(url,{signal,mode:'cors',credentials:'omit',referrerPolicy:'no-referrer'});if(!response.ok)throw new Error('The font could not be downloaded.');
-     const bytes=new Uint8Array(await response.arrayBuffer());signal.throwIfAborted();if(bytes.length!==pin.bytes||hex(await digest(bytes))!==pin.sha256)throw new Error('The font did not match its pinned size and SHA-256.');signal.throwIfAborted();return bytes;
-    })());
+    const pin=face.source,id=JSON.stringify(pin);if(!byFile.has(id))byFile.set(id,download(pin,signal,request));
     return {bytes:await byFile.get(id)!,style:face.style,variable:face.variable,source:pin};
    }));
    signal.throwIfAborted();await registerFontFaces(family,inputs,'web',{sourceFamily,persist:true,signal});signal.throwIfAborted();return completedWebFont(family,wanted);

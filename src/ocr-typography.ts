@@ -68,6 +68,28 @@ export function isBar(m:LineInk,run:Run,min=.65){
  const thick=s.bottom-s.top,long=run.b-run.a,mid=m.baseline-(s.top+s.bottom)/2;
  return long>=min*m.xh&&thick<=Math.max(2.5,.35*m.xh)&&long>=thick*2.5&&mid>=.15*m.xh&&mid<=.8*m.xh;
 }
+// The same runs with a dash that touches the character beside it taken apart:
+// the en dash of Liberation Sans or Calibri fills its whole width, so "10–12"
+// is one run of columns, and the dash was lost ("1012"). It is where every
+// column holds one thin mark at dash height, as long as a dash and no longer.
+export function splitBars(m:LineInk,runs:Run[]):Run[]{
+ const thin=Math.max(2.5,.35*m.xh);
+ return runs.flatMap(run=>{
+  if(run.b-run.a<.9*m.xh||isBar(m,run))return [run];
+  const level=(x:number)=>{let top=-1,bottom=-1;for(let y=0;y<m.h;y++)if(m.at(x,y)>m.t){if(top<0)top=y;else if(y>bottom+1)return undefined;bottom=y;}return top>=0&&bottom+1-top<=thin?(top+bottom)/2:undefined;};
+  const out:Run[]=[];let from=run.a;
+  for(let x=run.a;x<run.b;){
+   const first=level(x);if(first===undefined){x++;continue;}
+   let e=x+1;for(let v=level(e);e<run.b&&v!==undefined&&Math.abs(v-first)<=1;)v=level(++e);
+   const bar={a:x,b:e};if(e-x<=2.2*m.xh&&isBar(m,bar)){if(x>from)out.push({a:from,b:x});out.push(bar);from=e;}
+   x=e;
+  }
+  if(from<run.b)out.push({a:from,b:run.b});return out;
+ });
+}
+// Letters with such a bar of their own, and scripts whose letters join up.
+const BARRED=/^[HĦħΗНнЮю]$/,APART=/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}\p{P}\p{S}]$/u;
+const splits=(t:Token)=>APART.test(t.ch)&&!BARRED.test(t.ch)&&!DASH.test(t.ch);
 // Ink the size of a letter or symbol (★), not a speck, accent or tick.
 const isSymbol=(m:LineInk,run:Run)=>{const s=m.span(run.a,run.b);return !!s&&s.bottom-s.top>=.6*m.xh&&run.b-run.a>=.4*m.xh;};
 
@@ -112,7 +134,12 @@ const inked=(t:Token|undefined)=>!!t?.glyph&&t.ch!==UNREAD;
 // between runs; a dash replaces the spaces between its neighbours.
 function unreadInk(m:LineInk,tokens:Token[]){
  const space=Math.max(2,.35*m.xh),cell=(g:{x0:number;x1:number}):Run=>({a:Math.round(g.x0),b:Math.round(g.x1)});
- const inkOf=(t:Token)=>m.runs(cell(t.glyph!).a,cell(t.glyph!).b);
+ const inkOf=(t:Token)=>{const runs=m.runs(cell(t.glyph!).a,cell(t.glyph!).b);return splits(t)?splitBars(m,runs):runs;};
+ // A dash cut in two by the border between two cells goes whole to the first.
+ for(const bar of splitBars(m,m.runs(m.x0,m.x1))){
+  if(!isBar(m,bar))continue;const over=tokens.filter(t=>inked(t)&&t.glyph!.x0<bar.b&&t.glyph!.x1>bar.a);
+  if(over.length===2&&over.every(splits)&&over[0].glyph!.x0<bar.a&&over[1].glyph!.x1>bar.b){over[0].glyph!.x1=bar.b;over[1].glyph!.x0=bar.b;}
+ }
  const found:{run:Run;bar:boolean;x0:number;x1:number}[]=[];
  tokens.forEach((t,i)=>{
   if(!inked(t))return;const runs=inkOf(t);if(runs.length<2)return;
@@ -164,7 +191,9 @@ function unreadInk(m:LineInk,tokens:Token[]){
   let j=i+1;while(j<tokens.length&&!inked(tokens[j]))j++;
   if(!f.bar){tokens.splice(i+1,0,{ch:UNREAD,glyph:{ch:UNREAD,x0:f.x0,x1:f.x1},word:tokens[i]?.word??0});continue;}
   const prev=i>=0?inkOf(tokens[i]).at(-1)?.b:undefined,next=j<tokens.length?inkOf(tokens[j])[0]?.a:undefined;
-  const before=prev!==undefined&&f.run.a-prev>=space,after=next!==undefined&&next-f.run.b>=space;
+  let before=prev!==undefined&&f.run.a-prev>=space,after=next!==undefined&&next-f.run.b>=space;
+  // A range has a space on both sides or on none: the gap beside a 1 is its own.
+  if(before!==after&&DIGIT.test(tokens[i]?.ch??'')&&DIGIT.test(tokens[j]?.ch??'')&&(before?f.run.a-prev!:next!-f.run.b)<.7*m.xh)before=after=false;
   // The dash replaces the spaces between its neighbours, with the spaces its gaps are worth.
   const held=tokens.slice(i+1,j).filter(t=>t.ch===UNREAD);
   tokens.splice(i+1,j-i-1,...held.filter(t=>t.glyph!.x0<f.run.a),...before?[{ch:' '}]:[],{ch:'-',glyph:{ch:'-',x0:f.x0,x1:f.x1},word:before?undefined:tokens[i]?.word,found:true},...after?[{ch:' '}]:[],...held.filter(t=>t.glyph!.x0>=f.run.a));

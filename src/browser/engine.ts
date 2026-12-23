@@ -1,4 +1,4 @@
-import type {DonorFile} from './pdf-donor';
+import type {DonorFile,Shape} from './pdf-donor';
 import type { ExportSpec } from './pdf-core';
 import { convertOffice } from './office';
 let worker:Worker|undefined;
@@ -32,7 +32,7 @@ export const pdfScanScale=(source:string,index:number)=>rpc<number|undefined>('s
 export const detectPdfText=(source:string,index:number)=>rpc<{regions:import('../text-regions').TextRegion[];skipped:number;ocrLayer?:boolean}>('detectText',{source,index});
 export const removePdfText=(source:string,index:number,regionId:string)=>rpc<{id:string;data:string}>('removeText',{source,index,regionId});
 // The line rewritten in its own font, or why not (the caller then uses a text box).
-export const replacePdfText=(source:string,index:number,regionId:string,text:string,donors?:DonorFile[],limit?:number)=>rpc<{id:string;data:string;added?:{letters:string[];font:string}}|{fallback:string}>('replaceText',{source,index,regionId,text,donors,limit});
+export const replacePdfText=(source:string,index:number,regionId:string,text:string,donors?:DonorFile[],limit?:number)=>rpc<{id:string;data:string;added?:{letters:string[];font:string}}|{fallback:string;shapes?:Shape[]}>('replaceText',{source,index,regionId,text,donors,limit});
 type PageRect=import('./pdf-core').PageRect;
 export const findPdfText=(source:string,index:number,needles:string[])=>rpc<PageRect[][]>('findText',{source,index,needles});
 export const redactPdf=(source:string,index:number,rects:PageRect[])=>rpc<{id:string;data:string}>('redact',{source,index,rects});
