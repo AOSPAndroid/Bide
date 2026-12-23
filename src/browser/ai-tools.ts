@@ -1,5 +1,5 @@
 // Real-ESRGAN upscaling, LaMa inpainting and PaddleOCR recognition on canvases.
-import {runModel} from './ai';
+import {runModel,fetchModelEarly} from './ai';
 import type {ModelProgress} from './ai-models';
 import {segmentGlyphs,type Glyph} from '../glyph-edit';
 import {tilePlan,toPlanar,dbBoxes,ctcDecode,ctcWords,softCommas,lostSpaces,trimToInk,growToInk,inkBand,inpaintWindows,resizeBilinear,snapToGap,rtlReorder,separateLetters,ocrScripts,pickMask,mergeLineBoxes,type Rect,type OcrScript} from '../ai-image';
@@ -89,6 +89,7 @@ function sharpen(px:Uint8ClampedArray,w:number,h:number){
 // source enlarged for recognition, to find its lines at the original size).
 export async function paddleOcr(source:HTMLCanvasElement,onProgress?:Progress,signal?:AbortSignal,{script='auto',accurate=false,detectScale=1}:{script?:OcrScript|'auto';accurate?:boolean;detectScale?:number}={}):Promise<AiOcrLine[]>{
  const loading=(p:ModelProgress)=>onProgress?.(0,p.stage==='download'?`Downloading OCR model · ${(p.loaded/1e6).toFixed(1)} / ${(p.total/1e6).toFixed(1)} MB`:p.stage==='verify'?'Checking OCR model':'Preparing OCR model');
+ void fetchModelEarly(`ppocr-${script==='auto'?'latin':script}-rec`);
  const {width,height}=source,src=context(source).getImageData(0,0,width,height);
  const scale=Math.min(1,detectScale,1600/Math.max(width,height)),dw=Math.max(32,Math.round(width*scale/32)*32),dh=Math.max(32,Math.round(height*scale/32)*32);
  const detInput={data:resizeBilinear(src.data,width,height,dw,dh)};

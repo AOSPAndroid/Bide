@@ -18,10 +18,15 @@ export function normalizeMask(mask:Mask,target=MATCH_HEIGHT,targetWidth?:number)
  for(let y=0;y<mask.height;y++)for(let x=0;x<mask.width;x++)if(mask.data[y*mask.width+x]){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}
  if(x1<0)return undefined;
  const w=x1-x0+1,h=y1-y0+1,scale=target/h,width=targetWidth??Math.max(1,Math.round(w*scale)),scaleX=width/w,data=new Uint8Array(width*target);
- for(let ty=0;ty<target;ty++)for(let tx=0;tx<width;tx++){
-  const sx0=x0+tx/scaleX,sx1=x0+(tx+1)/scaleX,sy0=y0+ty/scale,sy1=y0+(ty+1)/scale;let sum=0,n=0;
-  for(let y=Math.floor(sy0);y<Math.max(Math.floor(sy0)+1,Math.ceil(sy1));y++)for(let x=Math.floor(sx0);x<Math.max(Math.floor(sx0)+1,Math.ceil(sx1));x++){if(x<=x1&&y<=y1){sum+=mask.data[y*mask.width+x];n++;}}
-  data[ty*width+tx]=n&&sum/n>=.5?1:0;
+ // Running totals of the ink above and to the left, so each cell is four look-ups whatever its size.
+ const W=w+1,total=new Uint32Array(W*(h+1));
+ for(let y=0;y<h;y++)for(let x=0,row=0,from=(y0+y)*mask.width+x0,at=(y+1)*W+1;x<w;x++,at++){row+=mask.data[from+x];total[at]=total[at-W]+row;}
+ // The source columns (or rows) [from, to) of each cell, inside the ink box.
+ const spans=(origin:number,count:number,step:number,last:number)=>{const from=new Int32Array(count),to=new Int32Array(count);for(let i=0;i<count;i++){const a=Math.floor(origin+i/step),b=Math.max(a+1,Math.ceil(origin+(i+1)/step));from[i]=Math.min(a,last+1)-origin;to[i]=Math.min(b,last+1)-origin;}return {from,to};};
+ const X=spans(x0,width,scaleX,x1),Y=spans(y0,target,scale,y1);
+ for(let ty=0;ty<target;ty++)for(let tx=0,top=Y.from[ty]*W,bottom=Y.to[ty]*W,rows=Y.to[ty]-Y.from[ty];tx<width;tx++){
+  const a=X.from[tx],b=X.to[tx],n=rows*(b-a);
+  data[ty*width+tx]=n&&(total[bottom+b]-total[bottom+a]-total[top+b]+total[top+a])/n>=.5?1:0;
  }
  return {data,width,height:target};
 }

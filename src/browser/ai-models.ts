@@ -66,18 +66,23 @@ async function optionalCache(storage:ModelOptions['cacheStorage']){
  try{return await (storage===undefined?globalThis.caches:storage)?.open(MODEL_CACHE);}catch{return undefined;}
 }
 
-export async function loadPinnedModel(source:PinnedModel,{fetch:request=globalThis.fetch,cacheStorage,onProgress,downloadTimeoutMs=180_000}:ModelOptions={}):Promise<Uint8Array>{
- const cache=await optionalCache(cacheStorage),key=keyFor(source);
- if(cache){
-  try{
-   const saved=await cache.match(key);
-   if(saved)return await verified(new Uint8Array(await saved.arrayBuffer()),source,onProgress);
-  }catch{
-   // Never let a bad cache trap the user in repeated integrity failures. Fetch
-   // a fresh copy below; restricted storage is optional, not a prerequisite.
-   try{await cache.delete(key);}catch{}
-  }
+// The copy of a model downloaded on an earlier visit, verified again.
+async function keptModel(source:PinnedModel,{cacheStorage,onProgress}:ModelOptions):Promise<Uint8Array|undefined>{
+ const cache=await optionalCache(cacheStorage),key=keyFor(source);if(!cache)return undefined;
+ try{
+  const saved=await cache.match(key);
+  if(saved)return await verified(new Uint8Array(await saved.arrayBuffer()),source,onProgress);
+ }catch{
+  // Never let a bad cache trap the user in repeated integrity failures. The
+  // caller fetches a fresh copy; restricted storage is optional, not a prerequisite.
+  try{await cache.delete(key);}catch{}
  }
+ return undefined;
+}
+
+export async function loadPinnedModel(source:PinnedModel,{fetch:request=globalThis.fetch,cacheStorage,onProgress,downloadTimeoutMs=180_000}:ModelOptions={}):Promise<Uint8Array>{
+ const kept=await keptModel(source,{cacheStorage,onProgress});if(kept)return kept;
+ const cache=await optionalCache(cacheStorage),key=keyFor(source);
  let bytes:Uint8Array;
  try{
   bytes=await verified(await download(source,request,onProgress,downloadTimeoutMs),source,onProgress);
@@ -159,6 +164,8 @@ async function storedBundledBytes(url:URL,source:PinnedModel,options:ModelOption
 // Authentication denial is terminal: it must never turn into a public fallback.
 export async function loadModelSources(source:ModelSource,local:URL,publicDemo:boolean,options:ModelOptions={}):Promise<Uint8Array>{
  const bundled={...source,...source.output};let failure:unknown;
+ // The public demo's own site has few models: a kept one is used without asking it first.
+ if(publicDemo&&!options.remote){const kept=await keptModel(source,options);if(kept)return kept;}
  const store=options.store===undefined?sharedCopy()?modelStore():null:options.store;
  try{return store?await storedBundledBytes(local,bundled,options,store):await bundledBytes(local,bundled,options);}catch(error){if(error instanceof Error&&error.message===accessError)throw error;failure=error;}
  if(options.remote){

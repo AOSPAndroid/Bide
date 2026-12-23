@@ -7,7 +7,7 @@
 // is changed only when the other candidate fits clearly better; where the
 // face draws both alike, or the line's face is not found, nothing changes.
 import {rankOcrFonts} from '../ocr-font';
-import {ensureFont} from '../fonts';
+import {ensureUprightFont} from '../fonts';
 import type {TextRegion} from '../text-regions';
 
 // Not 1, l and I: most faces draw them nearly alike, and on the reading
@@ -43,26 +43,41 @@ const fit=(a:Shape,b:Shape)=>{let sim=0;for(let i=0;i<140;i++)sim+=a.v[i]*b.v[i]
 
 // Whether a character can stand in a word whose other characters are `rest`.
 export const suits=(ch:string,rest:string)=>/\p{Ll}/u.test(ch)?/\p{Ll}/u.test(rest)||!rest:/\d/.test(ch)?/\d/.test(rest)||!/\p{Ll}/u.test(rest):!/\p{Ll}/u.test(rest)||/\p{Lu}/u.test(rest)||!rest;
+// An amount, a date, a time or a page count ("1 285,00", "12/05", "10:30"): its
+// figures are not letters.
+const NUMERIC=/^[(+\-−–€$£]*\d+(?:[.,:/]\d+)+[)%€$£.,;:]*$/;
 export async function redrawCheck(image:HTMLCanvasElement,regions:TextRegion[]):Promise<TextRegion[]>{
  const ctx=image.getContext('2d',{willReadFrequently:true})!,confusable=new RegExp(`[${GROUPS.join('')}]`);
  const out=[...regions];
+ // The faces that won this page's earlier lines. A page is set in one or two,
+ // so the next line is compared with those first, and with every font only
+ // when none of them fits it as well as it fitted its own line.
+ const faces=new Map<string,number>();
  for(const [k,r] of regions.entries()){
   if(r.kind!=='ocr'||r.angle||!r.glyphs||r.height<10||!confusable.test(r.text))continue;
   const x0=Math.max(0,Math.floor(r.left)-2),y0=Math.max(0,Math.floor(r.top)-2),W=Math.min(image.width,Math.ceil(r.left+r.width)+2)-x0,H=Math.min(image.height,Math.ceil(r.top+r.height)+2)-y0;if(W<4||H<4)continue;
+  const inked=Array.from(r.text).map((ch,at)=>({ch,at})).filter(c=>/\S/.test(c.ch)),cells=r.glyphs.filter(g=>g.ch!==UNREAD);if(cells.length!==inked.length)continue;
+  const chars=Array.from(r.text),word=(at:number)=>{let i0=at,i1=at;while(i0>0&&/\S/.test(chars[i0-1]))i0--;while(i1+1<chars.length&&/\S/.test(chars[i1+1]))i1++;return {i0,text:chars.slice(i0,i1+1)};};
+  // The other characters each letter may be. Most lines have none, and then need no face.
+  const othersOf=(n:number)=>{const g=cells[n],group=GROUPS.find(s=>s.includes(g.ch));if(!group||g.ch!==inked[n].ch)return [];const at=inked[n].at,w=word(at);if(NUMERIC.test(w.text.join('')))return [];const rest=w.text.filter((_,j)=>w.i0+j!==at).join('');return [...group].filter(ch=>ch!==g.ch&&suits(ch,rest));};
+  if(!cells.some((_,n)=>othersOf(n).length))continue;
   const pixels=ctx.getImageData(x0,y0,W,H),bg=[1,3,5].map(i=>parseInt((r.background||'#ffffff').slice(i,i+2),16)),cover=new Float32Array(W*H);let peak=0;
   for(let i=0;i<cover.length;i++){const v=Math.max(Math.abs(pixels.data[i*4]-bg[0]),Math.abs(pixels.data[i*4+1]-bg[1]),Math.abs(pixels.data[i*4+2]-bg[2]));cover[i]=v;if(v>peak)peak=v;}
   if(peak<40)continue;for(let i=0;i<cover.length;i++)cover[i]/=peak;
   // The line's face, from its own pixels.
   let family:string|undefined;
-  try{const ranked=await rankOcrFonts([{text:r.text,pixels,background:bg}]);if(ranked[0]&&ranked[0].score>=.5)family=ranked[0].family;}catch{}
+  try{
+   const sample=[{text:r.text,pixels,background:bg}],known=faces.size?(await rankOcrFonts(sample,[...faces.keys()]))[0]:undefined;
+   if(known&&known.score>=.5&&known.score>=faces.get(known.family)!-.03)family=known.family;
+   else{const best=(await rankOcrFonts(sample))[0];if(best&&best.score>=.5){family=best.family;faces.set(family,best.score);}}
+  }catch{}
   if(!family)continue;
-  try{await ensureFont(family);}catch{continue;}
+  try{await ensureUprightFont(family);}catch{continue;}
   // The drawing is softened as the scan is: a quarter of a pixel of blur at 96 px for each pixel of the line's blur at its own size.
   const blur=Math.round(Math.min(6,(r.blur??0)*96/Math.max(8,r.height))*2)/2;
-  const inked=Array.from(r.text).map((ch,at)=>({ch,at})).filter(c=>/\S/.test(c.ch)),cells=r.glyphs.filter(g=>g.ch!==UNREAD);if(cells.length!==inked.length)continue;
-  const chars=Array.from(r.text);let changed=false;const glyphs=r.glyphs.map(g=>({...g}));
+  let changed=false;const glyphs=r.glyphs.map(g=>({...g}));
   for(const [n,g] of cells.entries()){
-   const group=GROUPS.find(s=>s.includes(g.ch));if(!group||g.ch!==inked[n].ch)continue;
+   const possible=othersOf(n);if(!possible.length)continue;
    const a=Math.round(g.x0)-x0,b=Math.round(g.x1)-x0;
    // The letter alone in its cell: blank columns on both sides.
    const col=(x:number)=>{if(x<0||x>=W)return false;for(let y=0;y<H;y++)if(cover[y*W+x]>=.45)return true;return false;};
@@ -71,9 +86,7 @@ export async function redrawCheck(image:HTMLCanvasElement,regions:TextRegion[]):
    const score=(ch:string)=>Math.max(...['normal','bold'].map(w=>{const d=drawnShape(ch,family!,w,blur);return d?fit(shape,d):-1;}));
    // A candidate must suit its word: a lowercase l among lowercase letters,
    // a digit not in the middle of letters only when another digit is there…
-   let i0=inked[n].at,i1=i0;while(i0>0&&/\S/.test(chars[i0-1]))i0--;while(i1+1<chars.length&&/\S/.test(chars[i1+1]))i1++;
-   const rest=chars.slice(i0,i1+1).filter((_,j)=>i0+j!==inked[n].at).join('');
-   const current=score(g.ch),others=[...group].filter(ch=>ch!==g.ch&&suits(ch,rest)).map(ch=>({ch,s:score(ch)})).sort((p,q)=>q.s-p.s)[0];
+   const current=score(g.ch),others=possible.map(ch=>({ch,s:score(ch)})).sort((p,q)=>q.s-p.s)[0];
    if(!others||others.s<.85||others.s<current+.1)continue;
    chars[inked[n].at]=others.ch;const cell=glyphs.filter(x=>x.ch!==UNREAD)[n];cell.ch=others.ch;changed=true;
   }

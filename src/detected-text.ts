@@ -6,7 +6,7 @@ import {maskToCanvas} from './selection-canvas';
 import {Textbox,clampTextSoftness,rasterizedText} from './text-appearance';
 import {needsRasterExport} from './layer-style-render';
 import {hasBlending} from './browser/layer-utils';
-import {detectPdfText,pagePreview,pdfScanScale} from './browser/engine';
+import {detectPdfText,pagePixels,pdfScanScale} from './browser/engine';
 import {pageRaster,rasterLayer} from './retouch-canvas';
 import {renderPageFrame} from './canvas-raster-frame';
 import {repairTextBackground} from './text-replacement';
@@ -36,8 +36,9 @@ const originalFieldBounds=(r:TextRegion)=>turnedBounds(frameOf(r),{left:r.left,t
 export type ReplacementBackground='repair'|'ai'|'sampled'|'solid'|'transparent';
 
 async function previewCanvas(source:string,index:number,scale:number,width?:number,height?:number){
- const image=new Image();image.src=await pagePreview(source,index,scale);await image.decode();
- const canvas=document.createElement('canvas');canvas.width=width??image.width;canvas.height=height??image.height;canvas.getContext('2d')!.drawImage(image,0,0,canvas.width,canvas.height);return canvas;
+ const pixels=await pagePixels(source,index,scale),canvas=Object.assign(document.createElement('canvas'),{width:pixels.width,height:pixels.height});canvas.getContext('2d')!.putImageData(pixels,0,0);
+ if((width??pixels.width)===pixels.width&&(height??pixels.height)===pixels.height)return canvas;
+ const sized=Object.assign(document.createElement('canvas'),{width:width??pixels.width,height:height??pixels.height});sized.getContext('2d')!.drawImage(canvas,0,0,sized.width,sized.height);canvas.width=canvas.height=0;return sized;
 }
 
 // A tilted line (TextRegion.angle) is worked on level, as OCR read it: the
@@ -64,8 +65,8 @@ function inLineFrame(g:CanvasRenderingContext2D,f:Frame,paint:()=>void){
 
 // Page raster for OCR, flattened onto the page colour and capped at 3600px
 // (photos are read at up to 3600px too: small print reads better at full size).
-async function ocrRaster(p:Page,c:Canvas){
- const pdfScale=Math.min(4,3600/Math.max(p.width,p.height));
+async function ocrRaster(p:Page,c:Canvas,longest=3600){
+ const pdfScale=Math.min(4,longest/Math.max(p.width,p.height));
  const source=p.source?await previewCanvas(p.source,p.index,pdfScale):pageRaster(c,p.width,p.height,c.getObjects().filter(o=>o instanceof FabricImage),3600);
  // Edits drawn over a PDF page are read too: a rescan after an edit used to read the old digits again.
  const edits=p.source?c.getObjects().filter(o=>o instanceof FabricImage&&o.visible):[];
@@ -153,8 +154,12 @@ export async function scanPageText(p:Page,c:Canvas,{signal,grouping,thorough,lan
    // outlines: a 14-page brochure came out with its page numbers as its only
    // text). Those letters are read from the page with its own text painted out.
    pdfText=detected.regions;pdfStatus=`${pdfText.length} editable text regions${detected.skipped?' · rotated text kept unchanged':''}`;
-   raster=await ocrRaster(p,c);signal.throwIfAborted();paintOut(raster,pdfText,raster.width/p.width,raster.height/p.height);
-   if(!drawnLettersLeft(raster))return {regions:pdfText,status:pdfStatus};
+   // Most pages have none, so they are looked for on a smaller raster (they are
+   // counted at 1000 px anyway), and the text can be tapped meanwhile.
+   onRegions?.(pdfText);
+   const painted=async(longest?:number)=>{const page=await ocrRaster(p,c,longest);signal.throwIfAborted();paintOut(page,pdfText,page.width/p.width,page.height/p.height);return page;};
+   if(!drawnLettersLeft(await painted(2000)))return {regions:pdfText,status:pdfStatus};
+   raster=await painted();
   }
  }
  onStatus(pdfText.length?'Reading the letters drawn on this page (not stored as text)…':ocrLayer?'Scanned page: reading the image (its own text layer is invisible)…':'Recognizing image text locally…');

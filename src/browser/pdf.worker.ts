@@ -12,7 +12,7 @@ self.onmessage=(event:MessageEvent)=>{
         case 'health':result={ok:true,office:!HOSTED_BUILD&&globalThis.isSecureContext&&globalThis.crossOriginIsolated};break;
         case 'import':result=await engine.importBytes(args.bytes,args.name,args.password);break;
         case 'restore':result=await engine.restore(args);break;
-        case 'render':result=engine.render(args.source,args.index,args.scale);break;
+        case 'render':result=engine.render(args.source,args.index,args.scale,args.format);break;
         case 'renderArea':result=engine.renderArea(args.source,args.index,args.area,args.scale,args.coordinateSize);break;
         case 'scanScale':result=engine.scanScale(args.source,args.index);break;
         case 'detectText':result=engine.detectPdfText(args.source,args.index);break;
@@ -27,7 +27,9 @@ self.onmessage=(event:MessageEvent)=>{
         case 'export':result=await engine.exportDocument(args);break;
         default:throw new Error('Unknown document operation.');
       }
-      self.postMessage({id,result});
-    }catch(e){self.postMessage({id,error:e instanceof Error?e.message:String(e)});}
+      // Drawn pages are handed over, not copied.
+      const pixels=method==='render'?(result instanceof Uint8Array?result:(result as {data:Uint8ClampedArray}).data).buffer as ArrayBuffer:undefined;
+      self.postMessage({id,result},{transfer:pixels?[pixels]:[]});
+    }catch(e){void engineReady.then(engine=>engine.closeReading(),()=>{});self.postMessage({id,error:e instanceof Error?e.message:String(e)});}
   });
 };

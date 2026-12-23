@@ -76,8 +76,29 @@ function db(): Promise<IDBDatabase> {
     open.onerror = () => reject(open.error);
   });
 }
+// The PDFs the pages show now: each edit makes a new one, and the earlier ones
+// are only there for Undo.
+export const usedSources = (project: Project) => Object.fromEntries(project.pages.flatMap(p => p.source && project.sources[p.source] ? [[p.source, project.sources[p.source]]] : []));
+const SOURCE = 'source:', sourceKeys = () => IDBKeyRange.bound(SOURCE, SOURCE + '\uffff');
 export async function autosave(project: Project) {
-  return saveLocal('current', project);
+  // The PDFs are kept beside the project, one entry each, and only those its
+  // pages use: every change used to write all of them again, with one more
+  // full copy of the file for each edit made since it was opened.
+  const used = Object.keys(usedSources(project));
+  const database = await db();
+  return new Promise<void>((resolve, reject) => {
+    const tx = database.transaction('projects', 'readwrite'), store = tx.objectStore('projects');
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = tx.onabort = () => { database.close(); reject(tx.error); };
+    // What is stored is asked each time: another tab may have saved its own project.
+    const keys = store.getAllKeys(sourceKeys());
+    keys.onsuccess = () => {
+      const stored = new Set(keys.result as string[]);
+      for (const id of used) if (!stored.delete(SOURCE + id)) store.put(project.sources[id], SOURCE + id);
+      for (const key of stored) store.delete(key);
+      store.put({ ...project, sources: {}, storedSources: used }, 'current');
+    };
+  });
 }
 export async function saveLocal(key: string, value: unknown) {
   const database = await db();
@@ -89,7 +110,20 @@ export async function saveLocal(key: string, value: unknown) {
   });
 }
 export async function restoreLocal(): Promise<Project | undefined> {
-  return loadLocal<Project>('current');
+  const database = await db();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction('projects'), store = tx.objectStore('projects'), read = store.get('current'), sources: Record<string, string> = {};
+    let project: Project | undefined;
+    read.onsuccess = () => {
+      if (!read.result) return;
+      // Work saved before the PDFs had their own entries still holds them.
+      const { storedSources = [], ...saved } = read.result as Project & { storedSources?: string[] };
+      project = { ...saved, sources };Object.assign(sources, saved.sources);
+      for (const id of storedSources) { const source = store.get(SOURCE + id); source.onsuccess = () => { if (typeof source.result === 'string') sources[id] = source.result; }; }
+    };
+    tx.oncomplete = () => { database.close(); resolve(project); };
+    tx.onerror = tx.onabort = () => { database.close(); reject(tx.error); };
+  });
 }
 export async function loadLocal<T>(key: string): Promise<T | undefined> {
   const database = await db();

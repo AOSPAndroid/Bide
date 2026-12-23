@@ -39,10 +39,18 @@ async function create(bytes:Uint8Array,backend:Loaded['backend'],onProgress?:(pr
  onProgress?.({stage:'prepare',loaded:bytes.byteLength,total:bytes.byteLength});
  return {session:await ort.InferenceSession.create(bytes,{executionProviders:[backend],graphOptimizationLevel:'all',logSeverityLevel:3}),backend};
 }
+// Models fetched while another one runs (type 'fetch'): reading a page needs
+// the text detector, then the recognizer, which waited for its turn to download.
+const fetching=new Map<string,Promise<Uint8Array>>();
+function fetchEarly(model:string){
+ if(fetching.has(model)||sessions.has(model))return;
+ const bytes=modelBytes(model,base,undefined,remote?{remote,licence}:{});fetching.set(model,bytes);bytes.catch(()=>{});
+}
 function load(model:string,cpuOnly=false,onProgress?:(progress:ModelProgress)=>void){
  const key=cpuOnly?model+'#cpu':model;
  if(!sessions.has(key))sessions.set(key,(async()=>{
-  const bytes=await modelBytes(model,base,undefined,{onProgress,...(remote?{remote,licence}:{})});
+  const early=fetching.get(model);fetching.delete(model);
+  const bytes=await early?.catch(()=>undefined)??await modelBytes(model,base,undefined,{onProgress,...(remote?{remote,licence}:{})});
   if(!cpuOnly&&!onCpu(model)&&await graphicsCard())try{return await create(bytes.slice(),'webgpu',onProgress);}catch{}
   try{return await create(bytes,'wasm',onProgress);}
   catch(e){throw new RuntimeInitializationError(e instanceof Error?e.message:String(e));}
@@ -72,5 +80,6 @@ async function handle(event:MessageEvent){
 let operation=Promise.resolve();
 self.onmessage=(event:MessageEvent)=>{
  if(event.data.type==='init'){void handle(event);return;}
+ if(event.data.type==='fetch'){fetchEarly(event.data.model);return;}
  operation=operation.then(()=>handle(event),()=>handle(event));
 };

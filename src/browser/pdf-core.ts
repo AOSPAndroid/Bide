@@ -62,6 +62,24 @@ const sources = new Map<string, Uint8Array>();
 
 const MAX_FILE = 150 * 1024 * 1024;
 
+// Documents kept open for reading: a page's thumbnail, preview, text and form
+// fields each copied the whole file into the engine and parsed it again. For
+// code that changes nothing; the last ones used stay, within 120 MB.
+const reading = new Map<string, {doc: mupdf.Document; bytes: number}>(), READING_BYTES = 120 * 1024 * 1024;
+function keepOpen(id: string, doc: mupdf.Document, bytes: number) {
+  const same = reading.get(id); if (same && same.doc !== doc) same.doc.destroy();
+  reading.delete(id); reading.set(id, {doc, bytes});
+  let total = 0; for (const entry of reading.values()) total += entry.bytes;
+  for (const [key, entry] of reading) { if (reading.size <= 1 || reading.size <= 4 && total <= READING_BYTES) break; reading.delete(key); total -= entry.bytes; entry.doc.destroy(); }
+  return doc;
+}
+function openForReading(id: string, missing = 'Reopen the project to restore its PDF pages.') {
+  const data = sources.get(id); if (!data) throw new Error(missing);
+  return keepOpen(id, reading.get(id)?.doc ?? open(data), data.byteLength);
+}
+// After a failed operation the engine's documents are opened afresh.
+export function closeReading() { const all = [...reading.values()]; reading.clear(); for (const {doc} of all) try { doc.destroy(); } catch { /* the engine itself failed */ } }
+
 const opts = 'garbage=compact,compress=yes,compress-fonts=yes,compress-images=yes';
 
 export const toBytes = (data: string) => Uint8Array.from(atob(data), c => c.charCodeAt(0));
@@ -202,8 +220,7 @@ export async function restore(data: Record<string,string>) {
 // clipped or differently stretched images cannot establish that pixel grid.
 // The caller still applies the PDF raster's density and memory limits.
 export function scanScale(source:string,index:number):number|undefined{
- const data=sources.get(source);if(!data)throw new Error('Reopen the project to restore its PDF pages.');
- const doc=open(data),page=doc.loadPage(index),b=page.getBounds(),area=(b[2]-b[0])*(b[3]-b[1]),candidates:number[]=[];
+ const page=openForReading(source).loadPage(index),b=page.getBounds(),area=(b[2]-b[0])*(b[3]-b[1]),candidates:number[]=[];
  let clipped=0,mask=0,visibleImages=0,ambiguous=false;const groups=[{alpha:1,uncertain:false}],clip=()=>{clipped++;};
  const device=new mupdf.Device({
   clipPath:clip,clipStrokePath:clip,clipText:clip,clipStrokeText:clip,clipImageMask:clip,
@@ -227,16 +244,31 @@ export function scanScale(source:string,index:number):number|undefined{
    candidates.push(scale);
   }
  });
- try{page.run(device,mupdf.Matrix.identity);device.close();return !ambiguous&&visibleImages===1&&candidates.length===1?candidates[0]:undefined;}finally{device.destroy();page.destroy();doc.destroy();}
+ try{page.run(device,mupdf.Matrix.identity);device.close();return !ambiguous&&visibleImages===1&&candidates.length===1?candidates[0]:undefined;}finally{device.destroy();page.destroy();}
 }
 
-export function render(source:string,index:number,scale:number) {
+// A page drawn for the screen or for reading its letters is never stored, so
+// it is not packed as a PNG: that took ten times as long as drawing it.
+export type PagePixels={width:number;height:number;data:Uint8ClampedArray<ArrayBuffer>};
+function opaquePixels(pix:mupdf.Pixmap){
+ const w=pix.getWidth(),h=pix.getHeight(),from=pix.getPixels(),stride=pix.getStride(),out=new Uint8ClampedArray(w*h*4),to=new Uint32Array(out.buffer);
+ for(let y=0,k=0;y<h;y++)for(let x=0,i=y*stride;x<w;x++,i+=3)to[k++]=0xff000000|from[i+2]<<16|from[i+1]<<8|from[i];
+ return out;
+}
+// An uncompressed 24-bit image file (rows from the top, blue first).
+function bitmapFile(pix:mupdf.Pixmap){
+ const w=pix.getWidth(),h=pix.getHeight(),from=pix.getPixels(),stride=pix.getStride(),row=(w*3+3)&~3,out=new Uint8Array(54+row*h),head=new DataView(out.buffer);
+ out[0]=0x42;out[1]=0x4d;head.setUint32(2,out.length,true);head.setUint32(10,54,true);head.setUint32(14,40,true);head.setInt32(18,w,true);head.setInt32(22,-h,true);head.setUint16(26,1,true);head.setUint16(28,24,true);head.setUint32(34,row*h,true);
+ for(let y=0;y<h;y++)for(let x=0,i=y*stride,k=54+y*row;x<w;x++,i+=3,k+=3){out[k]=from[i+2];out[k+1]=from[i+1];out[k+2]=from[i];}
+ return out;
+}
+export function render(source:string,index:number,scale:number,format?:'png'|'bmp'):Uint8Array<ArrayBuffer>;
+export function render(source:string,index:number,scale:number,format:'pixels'):PagePixels;
+export function render(source:string,index:number,scale:number,format:'png'|'bmp'|'pixels'='png'):Uint8Array<ArrayBuffer>|PagePixels {
 
-  const data=sources.get(source); if(!data)throw new Error('Reopen the project to restore its PDF pages.');
+  const page=openForReading(source).loadPage(index);
 
-  const doc=open(data);
-
-  try {const page=doc.loadPage(index),b=page.getBounds();scale=pdfRasterScale(b[2]-b[0],b[3]-b[1],scale);const pix=page.toPixmap(mupdf.Matrix.scale(scale,scale),mupdf.ColorSpace.DeviceRGB,false,true);try{return pix.asPNG().slice() as Uint8Array<ArrayBuffer>;}finally{pix.destroy();page.destroy();}}finally{doc.destroy();}
+  try {const b=page.getBounds();scale=pdfRasterScale(b[2]-b[0],b[3]-b[1],scale);const pix=page.toPixmap(mupdf.Matrix.scale(scale,scale),mupdf.ColorSpace.DeviceRGB,false,true);try{return format==='png'?pix.asPNG().slice() as Uint8Array<ArrayBuffer>:format==='bmp'?bitmapFile(pix):{width:pix.getWidth(),height:pix.getHeight(),data:opaquePixels(pix)};}finally{pix.destroy();}}finally{page.destroy();}
 
 }
 
@@ -244,10 +276,7 @@ export type PdfAreaRaster={png:Uint8Array<ArrayBuffer>;left:number;top:number;wi
 // Render directly into the crop's global device-pixel bounds. The drawing
 // device clips the source without first rasterizing the rest of the sheet.
 export function renderArea(source:string,index:number,area:SelectionArea,requestedScale=300/72,coordinateSize?:{width:number;height:number}):PdfAreaRaster{
- const data=sources.get(source);if(!data)throw new Error('Reopen the project to restore its PDF pages.');
- const doc=open(data);
- try{
-  const page=doc.loadPage(index);
+ const page=openForReading(source).loadPage(index);
   try{
    const bounds=page.getBounds(),nativeWidth=bounds[2]-bounds[0],nativeHeight=bounds[3]-bounds[1];
    if(!(nativeWidth>0&&nativeHeight>0&&Number.isFinite(nativeWidth)&&Number.isFinite(nativeHeight)))throw new Error('The PDF page has invalid dimensions.');
@@ -267,7 +296,6 @@ export function renderArea(source:string,index:number,area:SelectionArea,request
     return {png:pix.asPNG().slice() as Uint8Array<ArrayBuffer>,left:plan.left,top:plan.top,width:plan.width,height:plan.height,scale:plan.scale};
    }finally{pix.destroy();}
   }finally{page.destroy();}
- }finally{doc.destroy();}
 }
 
 
@@ -587,8 +615,8 @@ function textKinds(page:mupdf.Page){
  return n;
 }
 export function detectPdfText(source:string,index:number){
- const data=sources.get(source);if(!data)throw new Error('PDF source unavailable');const doc=open(data) as mupdf.PDFDocument;const page=doc.loadPage(index);
- const kinds=textKinds(page);if(!kinds.visible&&kinds.invisible){page.destroy();doc.destroy();return {regions:[] as TextRegion[],skipped:0,ocrLayer:true};}
+ const page=openForReading(source,'PDF source unavailable').loadPage(index) as mupdf.PDFPage;
+ const kinds=textKinds(page);if(!kinds.visible&&kinds.invisible){page.destroy();return {regions:[] as TextRegion[],skipped:0,ocrLayer:true};}
  const bounds=page.getBounds();const structured=editablePdfText(page,bounds);
  const fonts=new Map<string,{id:string;data:string}>();let budget=0,visited=0;const seen=new Set<number>();
  const resources=(res:mupdf.PDFObject,depth=0)=>{if(depth>8||++visited>128||res.isNull())return;res.get('Font').forEach((font)=>{try{const base=font.get('BaseFont').asName();let descriptor=font.get('FontDescriptor');if(descriptor.isNull())descriptor=font.get('DescendantFonts',0,'FontDescriptor');let stream=descriptor.get('FontFile2');if(stream.isNull()){stream=descriptor.get('FontFile3');if(stream.get('Subtype').asName()!=='OpenType')return;}if(!stream.isStream())return;const buffer=stream.readStream();try{const bytes=buffer.asUint8Array();if(bytes.length>4e6||budget+bytes.length>16e6)return;budget+=bytes.length;fonts.set(cleanFontName(base),{id:'PDFfont-'+source.slice(0,12)+'-'+font.asIndirect(),data:toBase64(bytes)});}finally{buffer.destroy();}}catch{}});res.get('XObject').forEach(obj=>{const id=obj.asIndirect();if(id&&seen.has(id))return;if(id)seen.add(id);resources(obj.get('Resources'),depth+1);});};
@@ -597,7 +625,7 @@ export function detectPdfText(source:string,index:number){
  try{resources(page.getObject().getInheritable('Resources'));structured.walk({beginLine(_bbox,wmode,dir){flush();horizontal=wmode===0&&Math.abs(dir[0]-1)<.01&&Math.abs(dir[1])<.01;if(!horizontal)skipped++;},onChar(char,origin,font,size,quad,color){if(!horizontal||regions.length>=2000)return;const name=font.getName();const rgb=color.length===1?[color[0],color[0],color[0]]:color;const fill='#'+rgb.slice(0,3).map(v=>Math.round(Math.max(0,Math.min(1,v))*255).toString(16).padStart(2,'0')).join('');
   // A letter added from another font (pdf-donor.ts) belongs to the line it was added to.
   const added=!!current&&(isFillFont(name)||isFillFont(current.fontName))&&Math.abs(current.size-size)<.26*current.size&&current.color===fill;if(added&&current&&isFillFont(current.fontName)&&!isFillFont(name)){current.fontName=name;current.size=size;current.bold=font.isBold();current.italic=font.isItalic();}
-  if(current&&!added&&(current.fontName!==name||Math.abs(current.size-size)>.1||current.color!==fill))flush();const xs=[quad[0],quad[2],quad[4],quad[6]],ys=[quad[1],quad[3],quad[5],quad[7]],left=Math.min(...xs)-bounds[0],top=Math.min(...ys)-bounds[1],right=Math.max(...xs)-bounds[0],bottom=Math.max(...ys)-bounds[1];if(!current)current={id:'',text:'',left,top,width:right-left,height:bottom-top,size,baseline:origin[1]-bounds[1],fontName:name,bold:font.isBold(),italic:font.isItalic(),color:fill,kind:'pdf',quads:[]};const r=Math.max(current.left+current.width,right),b=Math.max(current.top+current.height,bottom);current.left=Math.min(current.left,left);current.top=Math.min(current.top,top);current.width=r-current.left;current.height=b-current.top;current.text+=char;current.quads!.push([...quad]);},endLine:flush});flush();return {regions,skipped};}finally{structured.destroy();page.destroy();doc.destroy();}
+  if(current&&!added&&(current.fontName!==name||Math.abs(current.size-size)>.1||current.color!==fill))flush();const xs=[quad[0],quad[2],quad[4],quad[6]],ys=[quad[1],quad[3],quad[5],quad[7]],left=Math.min(...xs)-bounds[0],top=Math.min(...ys)-bounds[1],right=Math.max(...xs)-bounds[0],bottom=Math.max(...ys)-bounds[1];if(!current)current={id:'',text:'',left,top,width:right-left,height:bottom-top,size,baseline:origin[1]-bounds[1],fontName:name,bold:font.isBold(),italic:font.isItalic(),color:fill,kind:'pdf',quads:[]};const r=Math.max(current.left+current.width,right),b=Math.max(current.top+current.height,bottom);current.left=Math.min(current.left,left);current.top=Math.min(current.top,top);current.width=r-current.left;current.height=b-current.top;current.text+=char;current.quads!.push([...quad]);},endLine:flush});flush();return {regions,skipped};}finally{structured.destroy();page.destroy();}
 }
 export async function removePdfText(source:string,index:number,regionId:string){
  const region=detectPdfText(source,index).regions.find(r=>r.id===regionId);if(!region)throw new Error('Text changed. Select the detected text again.');const data=sources.get(source)!;const doc=open(data) as mupdf.PDFDocument;const page=doc.loadPage(index);
@@ -621,15 +649,14 @@ export async function replacePdfText(source:string,index:number,regionId:string,
 export type PageRect = { left: number; top: number; width: number; height: number };
 // Where `needles` occur on a PDF page, as rectangles in page units (top-left origin).
 export function findPdfText(source: string, index: number, needles: string[]): PageRect[][] {
-  const data = sources.get(source); if (!data) throw new Error('This PDF is no longer open.');
-  const doc = open(data), page = doc.loadPage(index);
+  const page = openForReading(source, 'This PDF is no longer open.').loadPage(index);
   try {
     const [x0, y0] = page.getBounds();
     return needles.map(needle => needle.trim() ? page.search(needle, '').flat().map(q => {
       const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]], left = Math.min(...xs), top = Math.min(...ys);
       return { left: left - x0, top: top - y0, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
     }) : []);
-  } finally { page.destroy(); doc.destroy(); }
+  } finally { page.destroy(); }
 }
 
 // True redaction: text, images (their pixels) and vector art under each
@@ -745,8 +772,7 @@ function readFields(doc:mupdf.PDFDocument,index:number):PdfFormField[]{
   }finally{page.destroy();}
 }
 export function pdfFormFields(source:string,index:number){
-  const data=sources.get(source);if(!data)throw new Error('This PDF is no longer open.');
-  const doc=open(data) as mupdf.PDFDocument;try{return readFields(doc,index);}finally{doc.destroy();}
+  return readFields(openForReading(source,'This PDF is no longer open.') as mupdf.PDFDocument,index);
 }
 // Fills one field of a source PDF; returns the new source.
 export async function fillPdfField(source:string,index:number,widget:number,value:string){

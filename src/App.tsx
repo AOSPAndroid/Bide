@@ -29,7 +29,7 @@ import {thumbnailScale,editorPreviewScale} from './render-budget';
 import {useEffect,useLayoutEffect,useRef,useState,type Dispatch,type SetStateAction} from 'react';
 import {Canvas,Rect,Ellipse,FabricImage,FabricObject,PencilBrush,Path,Group,ActiveSelection,filters,controlsUtils,util,Point} from 'fabric';
 import {History as HistoryIcon,ArrowDown,ArrowUp,ArrowUpRight,Bold,Check,ChevronDown,Command,Copy,Download,Eye,EyeOff,FileImage,FileText,FolderOpen,GripVertical,ImagePlus,Italic,Layers,LockKeyhole,Maximize,Merge,Minus,MoreHorizontal,PanelLeftClose,PenLine,Plus,Redo2,Save,Scaling,Scissors,Search,Settings2,ShieldCheck,SlidersHorizontal,Sparkles,Square,Trash2,Type,Underline,Undo2,UnlockKeyhole,X} from 'lucide-react';
-import {autosave,blankPage,demoProject,download,restoreLocal,safeName,uid,type Page,type Project} from './model';
+import {autosave,blankPage,demoProject,download,restoreLocal,safeName,uid,usedSources,type Page,type Project} from './model';
 import Signature,{placeInk,type Ink} from './Signature';
 import {saveExport,zipFormats,zipFormatLabel} from './export-save';
 import {engineHealth,restoreSources,importDocument,exportInBrowser,removePdfText,pagePreview,fontSupportsText,findPdfText,redactPdf,pdfFormFields,fillPdfField,sanitizePdf} from './browser/engine';
@@ -444,7 +444,9 @@ export default function App() {
     const scanController=new AbortController(),signal=scanController.signal;setTextRegions([]);const p=page,c=canvas.current!;
     // The bar stays up while rescanning, so its settings menu does not close mid-change.
     if(!hasScannableContent(p,c)){setTextScanStatus('');return;}setTextScanStatus(s=>s?'Looking for text…':s);
-    const scan=async()=>{try{const {regions,all,status,suggestedFont}=await scanPageText(p,c,{signal,grouping:ocr.grouping,thorough:ocr.thorough,languages:ocr.languages,engine:aiReady?ocr.engine:'tesseract',aiSharpen:aiReady&&ocr.aiSharpen,script:ocr.script,accurate:ocr.accurate,onStatus:s=>{if(!signal.aborted)setTextScanStatus(s);},onRegions:r=>{if(!signal.aborted)setTextRegions(r);}});if(signal.aborted)return;if(all?.length&&!pageOcrRegions.current.has(p.id))pageOcrRegions.current.set(p.id,all);setTextRegions(regions);if(regions.length&&matchMedia('(pointer:coarse)').matches&&!tapHintShown.current){tapHintShown.current=true;notify('Tap a line of text to change it.');}setTextScanStatus(status);if(suggestedFont&&!ocrFontChosen.current)setOcr(o=>({...o,font:suggestedFont}));}
+    // A percentage redraws the whole editor: ten a second are plenty.
+    let shown=0;const progress=(s:string)=>{const now=performance.now();if(signal.aborted||s.endsWith('%')&&now-shown<100)return;shown=now;setTextScanStatus(s);};
+    const scan=async()=>{try{const {regions,all,status,suggestedFont}=await scanPageText(p,c,{signal,grouping:ocr.grouping,thorough:ocr.thorough,languages:ocr.languages,engine:aiReady?ocr.engine:'tesseract',aiSharpen:aiReady&&ocr.aiSharpen,script:ocr.script,accurate:ocr.accurate,onStatus:progress,onRegions:r=>{if(!signal.aborted)setTextRegions(r);}});if(signal.aborted)return;if(all?.length&&!pageOcrRegions.current.has(p.id))pageOcrRegions.current.set(p.id,all);setTextRegions(regions);if(regions.length&&matchMedia('(pointer:coarse)').matches&&!tapHintShown.current){tapHintShown.current=true;notify('Tap a line of text to change it.');}setTextScanStatus(status);if(suggestedFont&&!ocrFontChosen.current)setOcr(o=>({...o,font:suggestedFont}));}
       catch(e){if(!signal.aborted)setTextScanStatus('Text detection unavailable: '+(e instanceof Error?e.message:String(e)));}};
     const scanTimer=setTimeout(()=>void scan(),120);return()=>{clearTimeout(scanTimer);scanController.abort();};
   },[ready,initializing,page.id,page.source,textScanRevision,ocr.grouping,ocr.thorough,ocr.languages.join('+'),ocr.engine,ocr.aiSharpen,ocr.script,ocr.accurate,aiReady]);
@@ -463,7 +465,7 @@ export default function App() {
     const original=projectRef.current.pages.find(p=>p.id===pageIdRef.current);if(!original?.source||busy||loading.current)return;
     setBusy('Unlocking PDF as an image layer…');
     try{
-      const url=await pagePreview(original.source,original.index,300/72);
+      const url=await pagePreview(original.source,original.index,300/72,true);
       const blob=await (await fetch(url)).blob();
       const data=await readDataUrl(blob);
       const image=await FabricImage.fromURL(data);image.set({left:0,top:0,scaleX:original.width/image.width,scaleY:original.height/image.height,lockMovementX:false,lockMovementY:false,lockScalingX:false,lockScalingY:false,lockRotation:false});
@@ -941,7 +943,7 @@ export default function App() {
   }
   function saveProject() {
     if(initializing){notify('Your saved document is opening. Save it when it is ready.');return;}
-    const data = capture();
+    const current = capture(), data = {...current, sources: usedSources(current)};
     download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `${safeName(data.name)}.bide`);
     notify('Editable project saved, including original PDFs and images.');
   }

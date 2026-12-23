@@ -1,6 +1,6 @@
 // Suggest the bundled font that best matches OCR text, by rendering each
 // sample's text in every candidate face and comparing ink shapes.
-import {ensureFont} from './fonts';
+import {ensureUprightFont} from './fonts';
 import {inkMask,normalizeMask,shapeScore,type Mask} from './font-match';
 
 // Common document/UI faces and their metric-compatible bundled stand-ins.
@@ -26,13 +26,18 @@ function rendered(text:string,family:string,weight:string):Mask|undefined{
  }finally{canvas.width=canvas.height=0;}
 }
 
+// (Not a timer: those wait a second each in a tab left in the background.)
+const turn=()=>new Promise<void>(next=>{const {port1,port2}=new MessageChannel();port1.onmessage=()=>{port1.close();next();};port2.postMessage(0);});
 export async function rankOcrFonts(samples:FontSample[],candidates=[...fontCandidates,...systemCandidates]):Promise<{family:string;score:number}[]>{
  const sources=samples.map(s=>({text:s.text,mask:normalizeMask(inkMask(s.pixels.data,s.pixels.width,s.pixels.height,s.background))})).filter((s):s is {text:string;mask:Mask}=>!!s.mask);
  if(!sources.length)return [];
- const ranked:{family:string;score:number}[]=[];
+ const ranked:{family:string;score:number}[]=[];let since=performance.now();
+ // All at once: one after another, each font waited for the one before it.
+ const ready=new Map(candidates.map(family=>[family,(systemCandidates.includes(family)?isInstalled(family):Promise.resolve(true)).then(async there=>{if(there)await ensureUprightFont(family);return there;}).catch(()=>false)]));
  for(const family of candidates){
-  if(systemCandidates.includes(family)&&!await isInstalled(family))continue;
-  try{await ensureFont(family);}catch{continue;}
+  if(!await ready.get(family))continue;
+  // Taps and scrolling get their turn between fonts.
+  if(performance.now()-since>24){await turn();since=performance.now();}
   let total=0;
   for(const s of sources)total+=Math.max(...['normal','bold'].map(weight=>{const mask=rendered(s.text,family,weight);return mask?shapeScore(s.mask,mask):0;}));
   const score=total/sources.length;ranked.push({family,score});

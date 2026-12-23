@@ -43,13 +43,24 @@ export async function bundledPdfFontError(text:PdfFontText,pdfDerived=isPdfDeriv
   if(!await fontSupportsText(await bundledBytes.get(run.url)!,run.text))return `The selected ${run.family} font cannot draw some typed characters. Your text and font were kept. Remove those characters or choose a font that includes them before exporting.`;
  }
 }
+const loadedFaces=new Map<string,Promise<void>>();
+function loadFace(family:string,face:{url:string;style:string}){
+  if(!loadedFaces.has(face.url))loadedFaces.set(face.url,(async()=>{
+    const font=new FontFace(family,`url("${face.url}")`,{weight:face.style.includes('Bold')?'700':'400',style:face.style.includes('Italic')?'italic':'normal'});
+    await font.load();document.fonts.add(font);
+  })().catch(error=>{loadedFaces.delete(face.url);throw error;}));
+  return loadedFaces.get(face.url)!;
+}
+// Upright faces only, for comparing a line with every font: half the download.
+export async function ensureUprightFont(family:string):Promise<void> {
+  const item=bundledFonts.find(font=>font.family===family);if(!item)return ensureFont(family);
+  await restoreFonts();if(await ensureExtraFont(family))return;
+  await Promise.all(item.faces.filter(face=>!face.style.includes('Italic')).map(face=>loadFace(family,face)));
+}
 export async function ensureFont(family:string):Promise<void> {
   await restoreFonts();if(await ensureExtraFont(family))return;
   const item=bundledFonts.find(font=>font.family===family);if(!item){if(!corporateFonts.includes(family))return Promise.resolve();if(!loaded.has(family))loaded.set(family,new FontFace(family,`local("${family}")`).load().then(()=>{}).catch(()=>{loaded.delete(family);throw new Error(`${family} is not installed on this PC. Choose bundled ${corporateFallback(family)} or another installed font.`);}));return loaded.get(family)!;}
-  if(!loaded.has(family))loaded.set(family,Promise.all(item.faces.map(async face=>{
-    const font=new FontFace(family,`url("${face.url}")`,{weight:face.style.includes('Bold')?'700':'400',style:face.style.includes('Italic')?'italic':'normal'});
-    await font.load();document.fonts.add(font);
-  })).then(()=>{}).catch(error=>{loaded.delete(family);throw error;}));
+  if(!loaded.has(family))loaded.set(family,Promise.all(item.faces.map(face=>loadFace(family,face))).then(()=>{}).catch(error=>{loaded.delete(family);throw error;}));
   return loaded.get(family)!;
 }
 export async function ensureDocumentFonts(value:unknown):Promise<void> {

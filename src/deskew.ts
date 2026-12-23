@@ -14,11 +14,18 @@ export function inkMap(rgba:ArrayLike<number>,width:number,height:number,thresho
  // For each pixel, the brightest (or darkest) neighbour within `radius` on
  // each side; `dx,dy` is the step direction. Edges count as no contrast.
  const side=(dx:number,dy:number,bright:boolean)=>{
-  const out=new Uint8Array(n);
-  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-   let v=luma[y*width+x];
-   for(let k=1;k<=radius;k++){const X=x+dx*k,Y=y+dy*k;if(X<0||Y<0||X>=width||Y>=height)break;const w=luma[Y*width+X];v=bright?Math.max(v,w):Math.min(v,w);}
-   out[y*width+x]=v;
+  // Each pass doubles the reach: a pixel takes in the one `step` away, which
+  // has not changed yet in this pass (hence the direction of the walk).
+  const out=luma.slice(),back=dx<0||dy<0;
+  for(let reach=1;reach<=radius;){
+   const step=Math.min(reach,radius+1-reach),jump=(dx+dy*width)*step;
+   const x0=dx<0?step:0,x1=dx>0?width-step:width,y0=dy<0?step:0,y1=dy>0?height-step:height;
+   for(let row=y0;row<y1;row++){
+    const y=back?y0+y1-1-row:row;
+    if(back)for(let i=y*width+x1-1,end=y*width+x0;i>=end;i--){const w=out[i+jump];if(bright?w>out[i]:w<out[i])out[i]=w;}
+    else for(let i=y*width+x0,end=y*width+x1;i<end;i++){const w=out[i+jump];if(bright?w>out[i]:w<out[i])out[i]=w;}
+   }
+   reach+=step;
   }
   return out;
  };

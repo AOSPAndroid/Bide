@@ -32,6 +32,10 @@ export async function runModel(model:string,feeds:Inputs,signal?:AbortSignal,onP
  signal?.throwIfAborted();ready??=call({type:'init',base:new URL('./',document.baseURI).href,gpu:(globalThis as {BIDE_AI_GPU?:string}).BIDE_AI_GPU,...remoteModels()}).then(()=>{});await ready;
  const reply=await call({type:'run',model,feeds,...remoteModels()},Object.values(feeds).map(f=>f.data.buffer as ArrayBuffer),onProgress);aiBackend=reply.backend;signal?.throwIfAborted();return reply.outputs;
 }
+// Starts a model's download while an earlier step runs; nothing waits for it.
+export async function fetchModelEarly(model:string){
+ try{ready??=call({type:'init',base:new URL('./',document.baseURI).href,gpu:(globalThis as {BIDE_AI_GPU?:string}).BIDE_AI_GPU,...remoteModels()}).then(()=>{});await ready;worker?.postMessage({type:'fetch',model});}catch{}
+}
 // The hosted edition loads pinned models on demand; local builds require their
 // bundled pack. Availability does not download or initialize a model.
 let available:Promise<boolean>|undefined;
