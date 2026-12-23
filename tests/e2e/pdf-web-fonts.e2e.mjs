@@ -4,7 +4,9 @@
 // document here is invented.
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {createServer} from 'vite';import {chromium} from 'playwright-core';import * as mupdf from 'mupdf';import PDFKit from 'pdfkit';import {readFile} from 'node:fs/promises';
-import {weightInstance} from '../../tmp/font-instance.mjs';
+import {build} from 'esbuild';
+
+await build({entryPoints:['src/browser/font-instance.ts'],bundle:true,packages:'external',format:'esm',platform:'node',outfile:'tmp/font-instance.mjs'});const {weightInstance}=await import('../../tmp/font-instance.mjs');
 
 const server=await createServer({mode:'demo',logLevel:'error',server:{port:0,host:'127.0.0.1',hmr:false,watch:null}});await server.listen();
 const proxy=process.env.HTTPS_PROXY,browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,...(proxy?{proxy:{server:proxy,bypass:'127.0.0.1,localhost'}}:{}),args:['--proxy-bypass-list=127.0.0.1;localhost']});
