@@ -9,6 +9,7 @@ import formFontUrl from './fonts/LiberationSans-Regular.ttf';
 
 import type {TextRegion} from '../text-regions';
 import {rewriteText,verifyRewrite,Unsafe} from './pdf-inplace';
+import {isFillFont,type DonorFile} from './pdf-donor';
 // Export-only dependencies are loaded when conversion is requested.
 async function svgToPdf(...args:Parameters<typeof import('./svg-pdf').svgToPdf>){return (await import('./svg-pdf')).svgToPdf(...args);}
 
@@ -593,7 +594,10 @@ export function detectPdfText(source:string,index:number){
  const resources=(res:mupdf.PDFObject,depth=0)=>{if(depth>8||++visited>128||res.isNull())return;res.get('Font').forEach((font)=>{try{const base=font.get('BaseFont').asName();let descriptor=font.get('FontDescriptor');if(descriptor.isNull())descriptor=font.get('DescendantFonts',0,'FontDescriptor');let stream=descriptor.get('FontFile2');if(stream.isNull()){stream=descriptor.get('FontFile3');if(stream.get('Subtype').asName()!=='OpenType')return;}if(!stream.isStream())return;const buffer=stream.readStream();try{const bytes=buffer.asUint8Array();if(bytes.length>4e6||budget+bytes.length>16e6)return;budget+=bytes.length;fonts.set(cleanFontName(base),{id:'PDFfont-'+source.slice(0,12)+'-'+font.asIndirect(),data:toBase64(bytes)});}finally{buffer.destroy();}}catch{}});res.get('XObject').forEach(obj=>{const id=obj.asIndirect();if(id&&seen.has(id))return;if(id)seen.add(id);resources(obj.get('Resources'),depth+1);});};
  const regions:TextRegion[]=[];let current:TextRegion|undefined,horizontal=true,skipped=0;
  const flush=()=>{if(current?.text.trim()){current.id='text-'+regions.length;const embedded=fonts.get(cleanFontName(current.fontName));if(embedded&&fontSupportsText(embedded.data,current.text)){current.fontId=embedded.id;current.fontData=embedded.data;}regions.push(current);}current=undefined;};
- try{resources(page.getObject().getInheritable('Resources'));structured.walk({beginLine(_bbox,wmode,dir){flush();horizontal=wmode===0&&Math.abs(dir[0]-1)<.01&&Math.abs(dir[1])<.01;if(!horizontal)skipped++;},onChar(char,origin,font,size,quad,color){if(!horizontal||regions.length>=2000)return;const name=font.getName();const rgb=color.length===1?[color[0],color[0],color[0]]:color;const fill='#'+rgb.slice(0,3).map(v=>Math.round(Math.max(0,Math.min(1,v))*255).toString(16).padStart(2,'0')).join('');if(current&&(current.fontName!==name||Math.abs(current.size-size)>.1||current.color!==fill))flush();const xs=[quad[0],quad[2],quad[4],quad[6]],ys=[quad[1],quad[3],quad[5],quad[7]],left=Math.min(...xs)-bounds[0],top=Math.min(...ys)-bounds[1],right=Math.max(...xs)-bounds[0],bottom=Math.max(...ys)-bounds[1];if(!current)current={id:'',text:'',left,top,width:right-left,height:bottom-top,size,baseline:origin[1]-bounds[1],fontName:name,bold:font.isBold(),italic:font.isItalic(),color:fill,kind:'pdf',quads:[]};const r=Math.max(current.left+current.width,right),b=Math.max(current.top+current.height,bottom);current.left=Math.min(current.left,left);current.top=Math.min(current.top,top);current.width=r-current.left;current.height=b-current.top;current.text+=char;current.quads!.push([...quad]);},endLine:flush});flush();return {regions,skipped};}finally{structured.destroy();page.destroy();doc.destroy();}
+ try{resources(page.getObject().getInheritable('Resources'));structured.walk({beginLine(_bbox,wmode,dir){flush();horizontal=wmode===0&&Math.abs(dir[0]-1)<.01&&Math.abs(dir[1])<.01;if(!horizontal)skipped++;},onChar(char,origin,font,size,quad,color){if(!horizontal||regions.length>=2000)return;const name=font.getName();const rgb=color.length===1?[color[0],color[0],color[0]]:color;const fill='#'+rgb.slice(0,3).map(v=>Math.round(Math.max(0,Math.min(1,v))*255).toString(16).padStart(2,'0')).join('');
+  // A letter added from another font (pdf-donor.ts) belongs to the line it was added to.
+  const added=!!current&&(isFillFont(name)||isFillFont(current.fontName))&&Math.abs(current.size-size)<.26*current.size&&current.color===fill;if(added&&current&&isFillFont(current.fontName)&&!isFillFont(name)){current.fontName=name;current.size=size;current.bold=font.isBold();current.italic=font.isItalic();}
+  if(current&&!added&&(current.fontName!==name||Math.abs(current.size-size)>.1||current.color!==fill))flush();const xs=[quad[0],quad[2],quad[4],quad[6]],ys=[quad[1],quad[3],quad[5],quad[7]],left=Math.min(...xs)-bounds[0],top=Math.min(...ys)-bounds[1],right=Math.max(...xs)-bounds[0],bottom=Math.max(...ys)-bounds[1];if(!current)current={id:'',text:'',left,top,width:right-left,height:bottom-top,size,baseline:origin[1]-bounds[1],fontName:name,bold:font.isBold(),italic:font.isItalic(),color:fill,kind:'pdf',quads:[]};const r=Math.max(current.left+current.width,right),b=Math.max(current.top+current.height,bottom);current.left=Math.min(current.left,left);current.top=Math.min(current.top,top);current.width=r-current.left;current.height=b-current.top;current.text+=char;current.quads!.push([...quad]);},endLine:flush});flush();return {regions,skipped};}finally{structured.destroy();page.destroy();doc.destroy();}
 }
 export async function removePdfText(source:string,index:number,regionId:string){
  const region=detectPdfText(source,index).regions.find(r=>r.id===regionId);if(!region)throw new Error('Text changed. Select the detected text again.');const data=sources.get(source)!;const doc=open(data) as mupdf.PDFDocument;const page=doc.loadPage(index);
@@ -602,14 +606,14 @@ export async function removePdfText(source:string,index:number,regionId:string){
 
 // The line drawn again in its own font with `text` (see pdf-inplace.ts), as a
 // new source; or why it cannot be, for the text-box path.
-export async function replacePdfText(source:string,index:number,regionId:string,text:string):Promise<{id:string;data:string}|{fallback:string}>{
+export async function replacePdfText(source:string,index:number,regionId:string,text:string,donors:DonorFile[]=[],limit?:number):Promise<{id:string;data:string;added?:{letters:string[];font:string}}|{fallback:string}>{
  const {regions}=detectPdfText(source,index),region=regions.find(r=>r.id===regionId);if(!region)throw new Error('Text changed. Select the detected text again.');
  const data=sources.get(source)!,doc=open(data) as mupdf.PDFDocument,scratch=open(data) as mupdf.PDFDocument,original=open(data) as mupdf.PDFDocument;let saved:mupdf.Document|undefined;
  try{
-  const predicted=rewriteText(doc,scratch,index,region,regions,text),bytes=bytesOf(doc.saveToBuffer(opts));
+  const predicted=await rewriteText(doc,scratch,index,region,regions,text,donors,limit),bytes=bytesOf(doc.saveToBuffer(opts));
   saved=open(bytes);if(saved.countPages()!==original.countPages())throw new Unsafe('The rewrite changed the pages.');
   const before=original.loadPage(index),after=saved.loadPage(index);try{verifyRewrite(before,after,region,predicted);}finally{before.destroy();after.destroy();}
-  return await register(bytes);
+  return {...await register(bytes),...(predicted.added?{added:predicted.added}:{})};
  }catch(e){if(e instanceof Unsafe)return {fallback:e.message};console.warn('In-place text edit failed:',e);return {fallback:'This line could not be rewritten safely.'};}
  finally{saved?.destroy();original.destroy();scratch.destroy();doc.destroy();}
 }

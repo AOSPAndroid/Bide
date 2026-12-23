@@ -8,7 +8,7 @@ import {mkdtemp} from 'node:fs/promises';import {tmpdir} from 'node:os';import {
 const scan=`<body style="margin:0;background:#fff;font-family:Arial"><div style="padding:40px 50px;font-size:28px;line-height:2;color:#111">Our rnodern office<br>Weekly meeting notes</div></body>`;
 const differentLettering=scan.replace('Weekly meeting notes','<strong>Weekly meeting notes</strong>');
 
-test('Proofread retains unsupported corrections and fixes words using the same line letters',{timeout:600000},async()=>{
+test('Proofread draws a letter the line lacks, never borrows another weight, and fixes words using the same line letters',{timeout:600000},async()=>{
  const server=await createServer({logLevel:'error',server:{port:0,host:'127.0.0.1'}});await server.listen();
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});
  try{
@@ -26,18 +26,13 @@ test('Proofread retains unsupported corrections and fixes words using the same l
   assert.equal(await page.getByLabel('New text').inputValue(),'Our modern office');
   await page.getByRole('button',{name:'Cancel'}).click();
 
-  // The other line's bold m is not this regular line's lettering. Refuse the
-  // correction and keep it available, with the saved page unchanged.
+  // The other line's bold m is not this regular line's lettering: it is not
+  // borrowed. The m is drawn in the closest font, and the note says so.
   const saved=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return JSON.stringify((await restoreLocal()).pages[0].canvas);});
-  const before=await saved();
   await page.locator('.text-detection-bar').getByRole('button',{name:'Proofread'}).click();
   const pending=page.locator('.proofread-line',{hasText:'rnodern'});await pending.waitFor({timeout:60000});
   await pending.getByRole('button',{name:'Use modern'}).click();
-  await page.getByText('Cannot preserve the original lettering',{exact:false}).waitFor({timeout:30000});
-  assert.equal(await saved(),before,'unsupported proofreading leaves the canvas unchanged');
-  await page.getByRole('button',{name:'Got it',exact:true}).click();
-  assert.equal(await pending.count(),1,'the unapplied suggestion remains available');
-  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByText('The line keeps its own letters; only “m” is drawn',{exact:false}).waitFor({timeout:120000});
   await page.close();
 
   // Provide the same missing letter on the edited line, then check that the

@@ -107,10 +107,8 @@ test('an uploaded unbundled face matches an explicit edit, exports faithfully an
   await openSettings(page);assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','adding a font never permits automatic substitution');
   assert.equal(await page.locator('select[aria-label="OCR replacement font"] optgroup[label="Your fonts"] option').filter({hasText:ownFamily}).count(),1);
   await page.evaluate(()=>document.querySelector('.ocr-settings').open=false);
-  const before=await storeState(page);await line.press('Enter');await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await page.locator('.lettering-refusal').waitFor({timeout:60000});assert.equal(await page.getByLabel('New text').inputValue(),wanted);
-  assert.deepEqual((await storeState(page)).pages[0].canvas,before.pages[0].canvas,'a missing original digit is refused even when a matching font was uploaded');
-  await page.getByRole('button',{name:'Use a font for this edit',exact:true}).click();await wholeLineInFont(page,line,wanted,ownFamily);
+  await line.press('Enter');await page.getByLabel('New text').fill(wanted);await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await wholeLineInFont(page,line,wanted,ownFamily);
   const saved=await savedTextbox(page,wanted);assert.equal(saved.textbox.fontFamily,ownFamily,'automatic font fitting chooses the uploaded, genuinely unbundled face');
   assert.ok(saved.textbox.extraFontRequired?.some(r=>r.family===ownFamily&&r.origin==='yours'&&r.faces.length===2),'the saved project records both actual font-face identities');
   assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','consent applies only to this edit');

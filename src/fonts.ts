@@ -8,6 +8,16 @@ type FontStyle={fontFamily?:string;fontWeight?:string|number;fontStyle?:string};
 type PdfFontText=FontStyle&{text:string;pdfOriginalFont?:string;recognizedKey?:string;styles?:Record<string,Record<string,FontStyle>>;graphemeSplit?:(value:string)=>string[]};
 export const isPdfDerivedText=(value:{pdfOriginalFont?:unknown;recognizedKey?:unknown})=>!(typeof value.recognizedKey==='string'&&value.recognizedKey.startsWith('ocr:'))&&(typeof value.recognizedKey==='string'&&value.recognizedKey.startsWith('pdf:')||typeof value.pdfOriginalFont==='string'&&!!value.pdfOriginalFont);
 
+// The files of a bundled family, for a letter a PDF's own font lacks (browser/pdf-donor.ts).
+export async function bundledFaces(families:readonly string[],bold:boolean,italic:boolean):Promise<{family:string;style:string;data:string}[]>{
+ const wanted=bold&&italic?'BoldItalic':bold?'Bold':italic?'Italic':'Regular',out:{family:string;style:string;data:string}[]=[];
+ for(const family of new Set(families)){
+  const item=bundledFonts.find(f=>f.family===family),face=item?.faces.find(f=>f.style===wanted)??(item?.faces.length===1&&!italic?item.faces[0]:undefined);if(!face)continue;
+  try{const response=await fetch(face.url);if(!response.ok)continue;const bytes=new Uint8Array(await response.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));out.push({family,style:face.style,data:btoa(binary)});}catch{}
+ }
+ return out;
+}
+
 // A bundled PDF replacement must draw its text itself. Browser font fallback
 // can show a missing character that the PDF exporter would replace by .notdef.
 // Check the same face/style the exporter selects, including per-grapheme styles.

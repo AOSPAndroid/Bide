@@ -16,7 +16,7 @@ import {penPathData,type Anchor as PenAnchor} from './pen-path';
 import {effectDefaults,type EffectName,type LayerStyle} from './layer-effects';
 import {createMask,combineMasks,invertMask,featherMask,growMask,smoothMask,colorRangeMask,maskOutline,maskBounds,maskArea,type Mask,type MaskOp} from './pixel-mask';
 import {polygonMask,samplePage,scaledMask,maskedCutout,layerMaskFromPage,hasLayerMask,maskSize,blankLayerMask,invertLayerMask} from './selection-canvas';
-import {planOcrReplacement,lettersNote,LetteringError,type OcrEdit} from './ocr-replace';
+import {planOcrReplacement,lettersNote,LetteringError,type OcrEdit,type Lent} from './ocr-replace';
 import type {LetterFace,AiLetters} from './detected-text';
 import {serverHost} from './ai-letters';
 import {aiRedraw,redrawnPdfLine,redrawServer} from './ai-redraw';
@@ -34,6 +34,7 @@ import Signature,{placeInk,type Ink} from './Signature';
 import {saveExport,zipFormats,zipFormatLabel} from './export-save';
 import {engineHealth,restoreSources,importDocument,exportInBrowser,removePdfText,pagePreview,fontSupportsText,findPdfText,redactPdf,pdfFormFields,fillPdfField,sanitizePdf} from './browser/engine';
 import {replacePdfText} from './browser/engine';
+import {addMissingLetters,addedNote} from './pdf-letters';
 import PDFPreview from './browser/PDFPreview';
 import {StampForm,CropForm,PasswordForm,type StampOptions,type CropMargins} from './DocumentTools';
 import {selectPages} from './page-range';
@@ -511,15 +512,17 @@ export default function App() {
   // choice permits the existing replacement-text path.
   async function editPdfText(region:TextRegion,text:string){
     const originalPage=page;if(busy||loading.current||!originalPage.source)return;setBusy('Writing the new text into the PDF…');let why='';
-    try{const result=await replacePdfText(originalPage.source,originalPage.index,region.id,text);
+    try{let result=await replacePdfText(originalPage.source,originalPage.index,region.id,text);
+      // The PDF keeps only the letters it used: the missing ones, alone, come from the closest font.
+      if('fallback' in result&&/font has no “/.test(result.fallback)&&ocr.editMode!=='font'){setBusy('Finding the closest letters…');result=await addMissingLetters(originalPage.source,originalPage.index,region,text);}
       if('fallback' in result)why=result.fallback;
       else if(pageIdRef.current===originalPage.id){const current=capture();setTextEdit(null);setTextRegions([]);
         commit({...current,sources:{...current.sources,[result.id]:result.data},pages:current.pages.map(p=>p.id===originalPage.id?{...p,source:result.id,thumb:undefined}:p)},true);
-        notify("Edited in the PDF's own font. Undo restores the original.");}
+        notify(result.added?addedNote(result.added):"Edited in the PDF's own font. Undo restores the original.");}
     }catch(e){fail(e);}finally{setBusy('');}
     if(why&&pageIdRef.current===originalPage.id){
-      // The PDF keeps only the letters it used ("no “7”"): when the app has
-      // the font's own family, the line is set again in it, which looks the same.
+      // The letters could not be added in place: when the app has the font's
+      // own family, the line is set again in it, which looks the same.
       const own=/font has no/.test(why)?sameFamily(region.fontName,bundledFonts.map(f=>f.family)):undefined;
       if(own){refusalSeen.current='';await editDetectedText(region,{text,allowNewFont:true,note:`The PDF held only some letters of ${own}; the line is set again in Bide's full ${own}. Undo restores the original.`});return;}
       if(ocr.editMode==='font')await editDetectedText(region,{text,note:`${why} New font was explicitly selected; the line is now an editable text box.`});
@@ -529,14 +532,16 @@ export default function App() {
     }
   }
 
+  // The document's other pages read so far: a letter missing here may stand there.
+  const readPages=(except:string)=>projectRef.current.pages.flatMap(p=>{const regions=p.id===except?undefined:pageOcrRegions.current.get(p.id)?.filter(r=>r.kind==='ocr'&&r.glyphs);return regions?.length?[{page:p,regions}]:[];});
   // Replace OCR regions in one undo step (see ocr-replace.ts).
-  async function replaceOcrRegions(items:OcrEdit[],{letters,done,refused,redraw,ai}:{letters:boolean;done:(lettersUsed:number,fontUsed:number,borrowed:number,drawn?:string[],face?:string,aiDrawn?:string[])=>string;refused?:(reason:string)=>void;redraw?:{face:LetterFace;ink:number};ai?:AiLetters}){
+  async function replaceOcrRegions(items:OcrEdit[],{letters,done,refused,redraw,ai}:{letters:boolean;done:(lettersUsed:number,fontUsed:number,borrowed:number,drawn?:string[],composed?:string[],face?:string,aiDrawn?:string[],lent?:Lent)=>string;refused?:(reason:string)=>void;redraw?:{face:LetterFace;ink:number};ai?:AiLetters}){
     // A field edited before starts again from its original letters, and its earlier edit layer goes.
     const regions=items.filter(i=>i.region.kind==='ocr').map(({region,text})=>({region:region.original??region,text:text??(region.original?region.text:undefined)}));if(busy||loading.current||!regions.length)return false;const originalPage=page,c=canvas.current!;setBusy(`Replacing ${regions.length} text region${regions.length===1?'':'s'}…`);
     const replaced=new Set(items.map(i=>i.region.layer).filter(Boolean)),earlier=c.getObjects().filter(o=>replaced.has((o as Obj).id)).map(o=>({o,at:c.getObjects().indexOf(o)}));
     earlier.forEach(({o})=>c.remove(o));
     try{
-      const plan=await planOcrReplacement(c,originalPage,regions,{settings:ocr,pageRegions:pageOcrRegions.current.get(originalPage.id)??textRegions,others:textRegions,letters,autoFont:!ocrFontChosen.current,redraw,ai});
+      const plan=await planOcrReplacement(c,originalPage,regions,{settings:ocr,pageRegions:pageOcrRegions.current.get(originalPage.id)??textRegions,others:textRegions,letters,fill:letters&&!ai&&!redrawServer(),recall:true,otherPages:readPages(originalPage.id),autoFont:!ocrFontChosen.current,redraw,ai});
       if(pageIdRef.current!==originalPage.id)return false;const current=capture();const objects=[...((current.pages.find(p=>p.id===originalPage.id)!.canvas.objects||[]) as unknown[])];
       await plan.apply(objects,f=>setBusy(`AI filling background… ${Math.round(f*100)}%`));
       if(pageIdRef.current!==originalPage.id)return false;
@@ -544,7 +549,7 @@ export default function App() {
       commit({...current,pages:current.pages.map(p=>p.id===originalPage.id?{...p,color:plan.transparent?'transparent':p.color,canvas:{...p.canvas,objects},thumb:undefined}:p)},true);
       // The other fields stay tappable: no rescan after the reload.
       keepRegions(before,originalPage.id,textRegions);keepRegions(projectRef.current,originalPage.id,shown);setTextRegions(shown);
-      notify(done(plan.letters,plan.fonts,plan.borrowed,plan.drawn,plan.face,plan.aiDrawn));return true;
+      notify(done(plan.letters,plan.fonts,plan.borrowed,plan.drawn,plan.composed,plan.face,plan.aiDrawn,plan.lent));setTimeout(()=>void plan.remember(),1500);return true;
     }catch(e){if(refused&&e instanceof LetteringError)refused(e.reason);else fail(e);return false;}finally{if(earlier.length&&pageIdRef.current===originalPage.id){earlier.forEach(({o,at})=>c.insertAt(at,o));c.requestRenderAll();}setBusy('');}
   }
   // The letters drawn in a font for an edit (those the page could not lend),
@@ -570,7 +575,7 @@ export default function App() {
     try{await redrawRegion(region,text,ai,failed,note);}finally{setStopBusy(undefined);}
   };
   const redrawRegion=async(region:TextRegion,text:string,ai:AiLetters,failed:()=>string,note:ReturnType<typeof aiRedraw>['note'])=>{
-    if(region.kind==='ocr'){if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,_d,_face,aiDrawn)=>note(aiDrawn,lettersNote(l,f,b)),refused:why=>refuse(failed()||why)}))setTextEdit(null);return;}
+    if(region.kind==='ocr'){if(await replaceOcrRegions([{region,text}],{letters:true,ai,done:(l,f,b,d,made,_face,aiDrawn)=>note(aiDrawn,lettersNote(l,f,b,d,made)),refused:why=>refuse(failed()||why)}))setTextEdit(null);return;}
     const {source,...rest}=page,c=canvas.current;if(busy||loading.current||!c||!source)return;setBusy('Reading this line’s letters…');
     try{
       const made=await redrawnPdfLine(c,{...rest,source},region,text,{regions:textRegions,settings:ocr,autoFont:!ocrFontChosen.current,ai});
@@ -581,8 +586,8 @@ export default function App() {
     }catch(e){if(e instanceof LetteringError)refuse(failed()||e.reason);else fail(e);}finally{setBusy('');}
   };
   // After a refusal, the user may set this one line in the OCR font instead.
-  const editRegionInFont=async(region:TextRegion,text:string)=>{if(await replaceOcrRegions([{region,text}],{letters:false,done:(_l,fonts,_b,drawn,face)=>!fonts&&drawn?.length?`The line keeps its own letters; only ${[...new Set(drawn)].map(ch=>`“${ch}”`).join(', ')} ${new Set(drawn).size>1?'are':'is'} drawn in the matched font. Select the edit to adjust their softness and ink. Undo restores the original.`:!fonts?lettersNote(1,0):`This line is now text in ${face?`${face}${extraFonts('web').some(f=>f.family===face)?' (an open font fetched for this page)':''}`:'the matched font'}, as you chose. Undo restores the original.`}))setTextEdit(null);};
-  const findAndReplace=async(find:string,replacement:string,matchCase:boolean)=>{const matches=findMatches(textRegions,find,matchCase);if(await replaceOcrRegions(matches.map(region=>({region,text:replaceText(region.text,find,replacement,matchCase)})),{letters:ocr.editMode==='letters',done:(l,f,b)=>`Replaced in ${l+f} line${l+f===1?'':'s'}. `+(ocr.editMode==='letters'?lettersNote(l,f,b):'Undo restores the original.')}))setFindOpen(false);};
+  const editRegionInFont=async(region:TextRegion,text:string)=>{if(await replaceOcrRegions([{region,text}],{letters:false,done:(_l,fonts,b,drawn,made,face)=>!fonts?lettersNote(1,0,b,drawn,made):`This line is now text in ${face?`${face}${extraFonts('web').some(f=>f.family===face)?' (an open font fetched for this page)':''}`:'the matched font'}, as you chose. Undo restores the original.`}))setTextEdit(null);};
+  const findAndReplace=async(find:string,replacement:string,matchCase:boolean)=>{const matches=findMatches(textRegions,find,matchCase);if(await replaceOcrRegions(matches.map(region=>({region,text:replaceText(region.text,find,replacement,matchCase)})),{letters:ocr.editMode==='letters',done:(l,f,b,d,made)=>`Replaced in ${l+f} line${l+f===1?'':'s'}. `+(ocr.editMode==='letters'?lettersNote(l,f,b,d,made):'Undo restores the original.')}))setFindOpen(false);};
 
   function closeSelectedText(){
     selectedTextJob.current?.controller.abort();selectedTextJob.current=null;setModal(m=>m==='readtext'?null:m);

@@ -96,9 +96,9 @@ try{
    const box={x:Math.min(field.x,after.x),y:Math.min(field.y,after.y),w:Math.max(field.x+field.w,after.x+after.w)-Math.min(field.x,after.x),h:Math.max(field.y+field.h,after.y+after.h)-Math.min(field.y,after.y)};
    for(const mode of modes){
     // Mixed (own letters, missing ones drawn in the font) is what follows a refusal.
-    if(mode==='mixed'&&rec.letters&&rec.letters.outcome!=='refused')continue;
+    if((mode==='mixed'||mode==='auto')&&rec.letters&&rec.letters.outcome!=='refused')continue;
     let res;try{res=await app.evaluate(async([id,r,text,mode])=>(await import('/tests/edit-bench/bench.ts')).edit(id,r,text,mode),[id,region.id,text,mode]);}catch(e){res={outcome:'error',reason:e.message.split('\n')[0]};}
-    const m=rec[mode]={outcome:res.outcome,reason:res.reason,ms:Math.round(res.ms??0),info:res.info,drawn:res.drawn,whole:res.whole,fit:res.fit===undefined?undefined:+res.fit.toFixed(3)};
+    const m=rec[mode]={outcome:res.outcome,reason:res.reason,ms:Math.round(res.ms??0),info:res.info,drawn:res.drawn,composed:res.composed,close:res.close,whole:res.whole,fit:res.fit===undefined?undefined:+res.fit.toFixed(3)};
     // Set in a font: the same family, the same weight, the same colour as the original?
     if(res.info){
      const real=realFace[field.face]??field.face,base=f=>String(f).replace(/ (ExtraLight|Light|Medium|SemiBold|ExtraBold|Black)$/,''),named=f=>({ExtraLight:200,Light:300,Medium:500,SemiBold:600,ExtraBold:800,Black:900})[String(f).split(' ').pop()];
@@ -122,7 +122,7 @@ try{
     if(m.problems.length||process.env.BENCH_CROPS==='all')await writeFile(crop,Buffer.from(score.crop,'base64'));
    }
    const show=m=>!m?'':m.outcome==='refused'?`refused (${m.reason.slice(0,60)})`:m.outcome==='error'?`ERROR ${m.reason}`:`${m.problems.length?m.problems.join('+').toUpperCase():'ok'} [shift ${m.shift} mismatch ${m.mismatch} mass ${m.mass} core ${m.core} sharp ${m.sharp}${m.grain!==1?` grain ${m.grain}`:''}${m.outside?` outside ${m.outside}`:''}${m.info?` · ${m.info.font} ${m.info.weight} soft ${fix(m.info.soft??0)}`:''}]`;
-   console.log(`  ${fid} "${field.text}" → "${to}" (${kind})${state.status==='exact'?'':` {${state.status}}`}\n     letters: ${show(rec.letters)}${rec.font?`\n     font:    ${show(rec.font)}`:''}${rec.mixed?`\n     mixed:   ${rec.mixed.whole?'(whole line) ':`(drawn ${(rec.mixed.drawn??[]).join('')}) `}${show(rec.mixed)}`:''}`);
+   console.log(`  ${fid} "${field.text}" → "${to}" (${kind})${state.status==='exact'?'':` {${state.status}}`}\n     letters: ${show(rec.letters)}${rec.font?`\n     font:    ${show(rec.font)}`:''}${rec.mixed?`\n     mixed:   ${rec.mixed.whole?'(whole line) ':`(drawn ${(rec.mixed.drawn??[]).join('')} built ${(rec.mixed.composed??[]).join('')} close ${rec.mixed.close?.toFixed(3)}) `}${show(rec.mixed)}`:''}${rec.auto?`\n     auto:    (drawn ${(rec.auto.drawn??[]).join('')} built ${(rec.auto.composed??[]).join('')} close ${rec.auto.close?.toFixed(3)}) ${show(rec.auto)}`:''}`);
   }
   await app.evaluate(async id=>(await import('/tests/edit-bench/bench.ts')).close(id),id);
  }

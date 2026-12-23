@@ -92,13 +92,13 @@ test('native PDF text edits in place by default; unavailable new glyphs require 
   await page.locator('button[aria-label^="Edit detected text: Closing balance 3 421,85 EUR"]').first().waitFor({timeout:60000});
   const inPlace=await state();assert.notEqual(inPlace.source,before.source,'the native PDF source was rewritten');
   assert.deepEqual(inPlace.canvas.objects,before.canvas.objects,'an in-place edit adds no text box or image patch');
-  // Helvetica can draw the new digits itself, but cannot draw this character.
+  // Helvetica can draw the new digits itself, but neither it nor any font here draws this character.
   // Refusal leaves the source intact and keeps exactly what was typed.
-  await field.press('Enter');const typed='Closing balance 3 421,85 EUR Ω';await page.getByLabel('New text').fill(typed);
+  await field.press('Enter');const typed='Closing balance 3 421,85 EUR Ω',nowhere='Closing balance 3 421,85 EUR 漢';await page.getByLabel('New text').fill(nowhere);
   await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await page.locator('.lettering-refusal').getByText(/Ω/).waitFor();assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'said in the edit dialog, not a separate box');
+  await page.locator('.lettering-refusal').getByText(/漢/).waitFor();assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'said in the edit dialog, not a separate box');
   assert.deepEqual(await state(),inPlace,'the unsupported in-place edit leaves the native PDF and layers untouched');
-  assert.equal(await page.getByLabel('New text').inputValue(),typed);
+  assert.equal(await page.getByLabel('New text').inputValue(),nowhere);
   await page.getByRole('dialog',{name:'Edit PDF text'}).getByRole('button',{name:'Cancel',exact:true}).click();
   // Native-only pages expose the same explicit New font choice as scans.
   await page.locator('.ocr-settings').evaluate(e=>e.setAttribute('open',''));
@@ -185,7 +185,7 @@ test("a scanned PDF's own invisible text follows the edit in the download",{time
  }finally{await browser.close();await server.close();}
 });
 
-test('a letter the line lacks comes from a verified line of the page; one found nowhere is refused, and a font can then be chosen',{timeout:600000},async()=>{
+test('a letter the line lacks comes from a verified line of the page; one found nowhere is drawn in the closest font, and one no font has is refused',{timeout:600000},async()=>{
  const server=await createServer({logLevel:'error',server:{port:0,host:'127.0.0.1'}});await server.listen();
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});
  try{
@@ -203,16 +203,16 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   while(!borrowed&&Date.now()<borrowedBy){borrowed=(await canvasState()).objects.find(o=>o.editedText==='289,75 €');if(!borrowed)await page.waitForTimeout(200);}
   assert.ok(borrowed,'the edit is a patch of the page\'s letters');assert.equal((await canvasState()).objects.filter(o=>o.type?.toLowerCase()==='textbox').length,0,'and no font was used');
   await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await field.waitFor({timeout:60000});
-  // No line of the quote has a dollar sign: nothing can write "289,70 $".
+  // No line of the quote has this character, and no font here either.
   await field.press('Enter');input=page.getByLabel('New text');
-  await input.fill('289,70 $');await page.getByRole('button',{name:'Apply',exact:true}).click();
+  await input.fill('289,70 漢');await page.getByRole('button',{name:'Apply',exact:true}).click();
   const refusal=page.locator('.lettering-refusal');await refusal.waitFor({timeout:60000});
-  assert.match(await refusal.innerText(),/“\$” does not appear in this line, nor in another line of the page verified to be in the same lettering/);
-  assert.equal(await input.inputValue(),'289,70 $','the typed text is kept');
+  assert.match(await refusal.innerText(),/“漢” does not appear in this line, nor in another line of the page verified to be in the same lettering/);
+  assert.equal(await input.inputValue(),'289,70 漢','the typed text is kept');
   assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0,'no separate error box');
-  // The explicit choice uses the current input, including changes after the refusal.
+  // A dollar sign is nowhere on the page either, but the matched font has one: no question asked.
   const latest='289,07 $';await input.fill(latest);
-  await page.getByRole('button',{name:'Use a font for this edit'}).click();
+  await page.getByRole('button',{name:'Apply',exact:true}).click();
   // The line keeps its own letters; only the one found nowhere is drawn in the matched face.
   await page.getByText('The line keeps its own letters; only “$” is drawn',{exact:false}).waitFor({timeout:120000});
   // Read the resolved autosave state: waitForFunction treats an async predicate's
@@ -226,7 +226,7 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   const state=(await canvasState()).objects;
   assert.deepEqual(state.filter(o=>typeof o.editedText==='string').map(o=>o.editedText),[latest],'one edited layer holding the permitted text');
   assert.equal(state.filter(o=>o.type?.toLowerCase()==='textbox').length,0,'its letters are the page\'s own, not a text box over them');
-  assert.equal(await mode.inputValue(),'letters','font consent applies only to this line and does not change the global mode');
+  assert.equal(await mode.inputValue(),'letters','the global mode does not change');
   // The drawn letter can be made softer or paler afterwards: the edit is
   // drawn again with the user's setting, still one layer, same text.
   const made=state.find(o=>o.editedText===latest);assert.ok(made.drawnFace?.family,'the edit remembers the face its letter was drawn in');
@@ -244,13 +244,13 @@ test('a letter the line lacks comes from a verified line of the page; one found 
   assert.equal(again[0].drawnInk,.7,'drawn again at the ink set');assert.equal(again[0].drawnFace.softness,.6,'the softness set is kept');
   // (The edit stays selected for its sliders: back to the page for the next field.)
   await page.keyboard.press('Escape');await page.mouse.click(640,150);await page.waitForTimeout(800);
-  // Another field still refuses a missing letter instead of inheriting that font consent.
-  const beforeLater=await canvasState(),next='1 947,80 $';
+  // Another field still refuses a letter no font has, and touches nothing.
+  const beforeLater=await canvasState(),next='1 947,80 漢';
   await page.locator('button[aria-label^="Edit detected text: 1 947,80"]').first().press('Enter',{timeout:60000});
   await page.getByLabel('New text').fill(next);await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await refusal.waitFor({timeout:60000});assert.match(await refusal.innerText(),/“\$” does not appear in this line/);
+  await refusal.waitFor({timeout:60000});assert.match(await refusal.innerText(),/“漢” does not appear in this line/);
   assert.equal(await page.getByLabel('New text').inputValue(),next,'the next refused edit also retains current input');
-  assert.deepEqual(await canvasState(),beforeLater,'a per-line font choice cannot silently replace another field or alter the earlier edit');
+  assert.deepEqual(await canvasState(),beforeLater,'a refused edit cannot alter the earlier one');
   assert.equal(await mode.inputValue(),'letters');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await server.close();}
@@ -271,9 +271,8 @@ test('a line set in a font takes the grey of the original ink, not a lighter one
   const page=await browser.newPage({viewport:{width:1400,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles(file);
   const field=page.locator('button[aria-label^="Edit detected text: 17 950,24"]').first();await field.waitFor({timeout:240000});
-  // The line has no 6, so the edit needs a font, chosen explicitly.
+  // The line has no 6: it is drawn in the closest font.
   await field.press('Enter');await page.getByLabel('New text').fill('17 654,24 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await page.getByRole('button',{name:'Use a font for this edit'}).click();
   await page.getByText('is drawn in the matched font',{exact:false}).waitFor({timeout:120000});
   // Autosave may be delayed under the full suite: await the resolved saved
   // layer rather than assuming a fixed delay has elapsed.
@@ -315,11 +314,11 @@ test('a scanned PDF keeps its ink: letters reused at the scan\'s own pixels, a f
   const field=t=>page.locator(`button[aria-label^="Edit detected text"][aria-label*="${t}"]`).first();await field('13,80').waitFor({timeout:240000});
   const box=t=>field(t).evaluate(b=>{const z=document.querySelector('.artboard').getBoundingClientRect().width/parseFloat(document.querySelector('.artboard-label span:last-child').textContent);return {x0:parseFloat(b.style.left)/z,y0:parseFloat(b.style.top)/z,x1:(parseFloat(b.style.left)+parseFloat(b.style.width))/z,y1:(parseFloat(b.style.top)+parseFloat(b.style.height))/z};});
   const letters=await box('13,80'),font=await box('9,40');
-  // The line's own letters can write 31,80; 6,40 needs a font, chosen explicitly.
+  // The line's own letters can write 31,80; 6,40 needs a 6 drawn in a font.
   await field('13,80').press('Enter');await page.getByLabel('New text').fill('31,80 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.getByText("Edited with the image's own letters",{exact:false}).last().waitFor({timeout:60000});
   await field('9,40').press('Enter');await page.getByLabel('New text').fill('6,40 €');await page.getByRole('button',{name:'Apply',exact:true}).click();
-  await page.getByRole('button',{name:'Use a font for this edit'}).click();await page.getByText('Undo restores the original',{exact:false}).last().waitFor({timeout:120000});
+  await page.getByText('is drawn in the matched font',{exact:false}).waitFor({timeout:120000});await page.getByText('Undo restores the original',{exact:false}).last().waitFor({timeout:120000});
   await page.keyboard.press('Escape');await page.locator('.tool-rail').getByRole('button',{name:'Move & select',exact:true}).click();await page.waitForTimeout(800);
   await page.locator('.document-actions .primary').click();
   const [d]=await Promise.all([page.waitForEvent('download',{timeout:120000}),page.locator('.modal .dialog-actions .primary').click()]);

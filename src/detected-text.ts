@@ -20,7 +20,9 @@ import {weightFamilies} from './font-weights';
 import {rasterSearchWords} from './searchable-text';
 import {fallbackFont,fallbackCharSpacing,fitOcrText,type TextRegion} from './text-regions';
 import {lineCells,planGlyphEdit,missingLetters,withUnread,ownInk,lineMetrics,fusedCells,UNREAD,type LibraryGlyph} from './glyph-edit';
-import {letterCover,sameLettering,overBackground,telling,LETTERING,type Cover} from './letter-match';
+import {letterCover,letterFit,coverMass,sameLettering,overBackground,telling,LETTERING,type Cover} from './letter-match';
+import {composeLetter,pieceLetters,mostLike,type Ink} from './letter-compose';
+import type {LetterSheet} from './letter-store';
 import {markDoubts} from './ocr-checks';
 import {mixedWeights,attachNumberParts,recognitionKey,scaleRegions,unconvertedRegions,ocrPatchBounds,ocrScanStatus,isUncertain,frameOf,turn,turnedBounds,inFrame,type Frame} from './ocr-regions';
 import type {OcrGrouping} from './ocr-segmentation';
@@ -572,14 +574,21 @@ function lettering(raster:HTMLCanvasElement,region:TextRegion,cells:{ch:string;x
  const box=ctx.getImageData(Math.max(0,Math.floor(region.left)),Math.max(0,Math.floor(region.top)),Math.max(1,Math.ceil(region.width)),Math.max(1,Math.ceil(region.height))).data,inked:number[]=[];
  for(let i=0;i<box.length;i+=4){const v=Math.max(Math.abs(box[i]-bg[0]),Math.abs(box[i+1]-bg[1]),Math.abs(box[i+2]-bg[2]));if(v>40)inked.push(v);}
  if(inked.length<8)return undefined;inked.sort((a,b)=>a-b);const contrast=inked[Math.floor((inked.length-1)*.95)];
- const cover=(g:{x0:number;x1:number},base:number,paper:number[]):Cover|undefined=>{const x=Math.floor(g.x0),w=Math.ceil(g.x1)-x,y=Math.round(base)-up;if(w<1||x<0||y<0||x+w>raster.width||y+up+down>raster.height)return undefined;return letterCover(ctx.getImageData(x,y,w,up+down).data,w,up+down,paper,contrast);};
+ // (`on`: the letters stand on another raster, another page's or a kept sheet's.)
+ const cover=(g:{x0:number;x1:number},base:number,paper:number[],on=ctx):Cover|undefined=>{const x=Math.floor(g.x0),w=Math.ceil(g.x1)-x,y=Math.round(base)-up;if(w<1||x<0||y<0||x+w>on.canvas.width||y+up+down>on.canvas.height)return undefined;return letterCover(on.getImageData(x,y,w,up+down).data,w,up+down,paper,contrast);};
  // Up to two instances of each telling character, none cut from a blot (fusedCells).
- const covers=(list:{ch:string;x0:number;x1:number;space?:boolean}[],base:number,paper:number[],only?:Set<string>,fused?:boolean[])=>{const m=new Map<string,Cover[]>();for(const [i,g] of list.entries()){if(g.space||fused?.[i]||!telling(g.ch)||only&&!only.has(g.ch)||(m.get(g.ch)?.length??0)>=2)continue;const c=cover(g,base,paper);if(c)m.set(g.ch,[...m.get(g.ch)??[],c]);}return m;};
+ const covers=(list:{ch:string;x0:number;x1:number;space?:boolean}[],base:number,paper:number[],only?:Set<string>,fused?:boolean[],on=ctx)=>{const m=new Map<string,Cover[]>();for(const [i,g] of list.entries()){if(g.space||fused?.[i]||!telling(g.ch)||only&&!only.has(g.ch)||(m.get(g.ch)?.length??0)>=2)continue;const c=cover(g,base,paper,on);if(c)m.set(g.ch,[...m.get(g.ch)??[],c]);}return m;};
  // Judged on letters standing clear; where too few do (soft digits touch), on all of them.
  const mineFused=fusedCells(cells),mine=covers(cells,baseline,bg,undefined,mineFused),mineAll=covers(cells,baseline,bg),ink=inkOf(ctx,region,bg);if(!mineAll.size||!ink)return undefined;
- const judge=(list:{ch:string;x0:number;x1:number;space?:boolean}[],base:number,paper:number[],fused:boolean[])=>{const clear=sameLettering(mine,covers(list,base,paper,new Set(mine.keys()),fused));return clear.shared>=2?clear:sameLettering(mineAll,covers(list,base,paper,new Set(mineAll.keys())));};
- const line=(r:TextRegion)=>{const {rows,y0}=rowInk(raster,r),m=lineMetrics(rows),own=lineCells(r.text,r.glyphs!);if(!m||!own)return undefined;const paper=paperOf(ctx,r),theirs=inkOf(ctx,r,paper);if(!theirs||theirs.some((v,n)=>Math.abs(v-ink[n])>30))return undefined;const middles=inkMiddles(ctx,r,paper,own);return {r,own,base:y0+m.baseline,paper,middles,fused:fusedCells(own.map((g,i)=>({...g,...middles[i]})))};};
- return {ctx,bg,ink,mine,mineAll,covers,judge,line};
+ const judge=(list:{ch:string;x0:number;x1:number;space?:boolean}[],base:number,paper:number[],fused:boolean[],on=ctx)=>{const clear=sameLettering(mine,covers(list,base,paper,new Set(mine.keys()),fused,on));return clear.shared>=2?clear:sameLettering(mineAll,covers(list,base,paper,new Set(mineAll.keys()),undefined,on));};
+ const line=(r:TextRegion,on=ctx)=>{const {rows,y0}=rowInk(on.canvas,r),m=lineMetrics(rows),own=lineCells(r.text,r.glyphs!);if(!m||!own)return undefined;const paper=paperOf(on,r),theirs=inkOf(on,r,paper);if(!theirs||theirs.some((v,n)=>Math.abs(v-ink[n])>30))return undefined;const middles=inkMiddles(on,r,paper,own);return {r,own,base:y0+m.baseline,paper,middles,fused:fusedCells(own.map((g,i)=>({...g,...middles[i]})))};};
+ // The same, as an even grey: text on screen has coloured edges (each channel a third of a pixel apart), which the strongest channel reads as thicker strokes.
+ const even=(g:{x0:number;x1:number},base:number,paper:number[],on=ctx):Cover|undefined=>{
+  const x=Math.floor(g.x0),w=Math.ceil(g.x1)-x,y=Math.round(base)-up,h=up+down;if(w<1||x<0||y<0||x+w>on.canvas.width||y+h>on.canvas.height)return undefined;
+  const d=on.getImageData(x,y,w,h).data,full=Math.max(1,[0,1,2].reduce((n,c)=>n+Math.abs(ink[c]-bg[c]),0));for(let i=0;i<d.length;i+=4){const v=(Math.abs(d[i]-paper[0])+Math.abs(d[i+1]-paper[1])+Math.abs(d[i+2]-paper[2]))/full*contrast;d[i]=d[i+1]=d[i+2]=v;}
+  return letterCover(d,w,h,[0,0,0],contrast);
+ };
+ return {ctx,bg,ink,mine,mineAll,cover,even,covers,judge,line};
 }
 // Lines of the page proven to be in the same lettering as this one (sharing
 // two telling letters or more, alike in shape and ink): an edit set in a font
@@ -592,6 +601,19 @@ export function alikeLines(raster:HTMLCanvasElement,regions:TextRegion[],region:
  const L=lettering(raster,region,cells,target.y0+metrics.baseline);if(!L)return [];
  const shares=(r:TextRegion)=>new Set([...r.text].filter(ch=>L.mineAll.has(ch))).size;
  return regions.filter(r=>r.id!==region.id&&r.kind==='ocr'&&r.glyphs&&!r.angle===!region.angle&&shares(r)>=2).flatMap(r=>{const line=L.line(r);if(!line)return [];const verdict=L.judge(line.own,line.base,line.paper,line.fused);return verdict.ok&&verdict.shared>=2?[r]:[];});
+}
+// Letters from another page of the document, or from a sheet kept from an
+// earlier one, held to the same proof as another line of this page: two
+// telling letters or more in common, alike in shape and ink.
+function lettersElsewhere(L:NonNullable<ReturnType<typeof lettering>>,source:HTMLCanvasElement,regions:TextRegion[],needed:string[],page:string,baseline?:number):LibraryGlyph[]{
+ const on=source.getContext('2d',{willReadFrequently:true})!,left=new Set(needed),out:LibraryGlyph[]=[],shares=(r:TextRegion)=>new Set([...r.text].filter(ch=>L.mineAll.has(ch))).size;
+ for(const r of regions.filter(r=>r.kind==='ocr'&&r.glyphs&&needed.some(ch=>r.text.includes(ch))&&shares(r)>=2).slice(0,24)){
+  if(!left.size)break;if(![...left].some(ch=>r.text.includes(ch)))continue;
+  const line=L.line(r,on);if(!line)continue;const base=baseline??line.base,verdict=L.judge(line.own,base,line.paper,line.fused,on);if(!verdict.ok||verdict.shared<2)continue;
+  line.own.forEach((g,i)=>{if(g.space||g.ch===UNREAD||!left.has(g.ch)||line.fused[i])return;out.push({...g,y0:r.top,y1:r.top+r.height,source:r.id,baseline:base+verdict.dy,page,...line.middles[i]});});
+  for(const g of out)left.delete(g.ch);
+ }
+ return out;
 }
 function verifiedLibrary(raster:HTMLCanvasElement,regions:TextRegion[],region:TextRegion,cells:{ch:string;x0:number;x1:number;space?:boolean}[],baseline:number,needed:string[],blocked:{left:number;top:number;width:number;height:number}[],page?:string):LibraryGlyph[]{
  const wanted=needed.filter(ch=>/\S/.test(ch));if(!wanted.length)return [];
@@ -716,7 +738,8 @@ export async function pdfLinePicture(p:Page,line:TextRegion,patch:Record<string,
 
 // The face a line was matched with (matchedDetectedTextbox), to draw the
 // letters an edit needs and the page does not have. Sizes in page units.
-export type LetterFace={family:string;weight:string|number;style:string;size:number;fill:string;softness:number;charSpacing?:number;scaleX?:number;score?:number;draw?:boolean};
+export type LetterFace={family:string;weight:string|number;style:string;size:number;fill:string;softness:number;charSpacing?:number;scaleX?:number;score?:number;draw?:boolean;bolder?:number;per?:Record<string,LetterFace>};
+// (`bolder`: strokes that much thicker, in em, or thinner when negative. `per`: a letter drawn in another face than the line's.)
 // (`scaleX`: the face drawn that much wider, to the page's letters' proportions.)
 // Where the ink of each character of `text` starts and ends when set in
 // `face`, `k` raster pixels per page unit (none for a space): the face's own
@@ -745,7 +768,8 @@ function drawnLetters(chars:string[],face:LetterFace,k:number,paper:number[],pag
  const cells=boxes.map(b=>{const w=Math.ceil(b.left+b.right)+2*pad,cell={...b,x0:x,x1:x+w,pen:x+pad+b.left};x+=w+pad;return cell;}),width=x;
  if(width*up>16000||height*up>4000)return undefined;
  const hi=document.createElement('canvas');hi.width=width*up;hi.height=height*up;const g=hi.getContext('2d',{willReadFrequently:true})!;g.font=font;g.fillStyle='#000';g.textBaseline='alphabetic';
- for(const cell of cells){g.setTransform(sx,0,0,1,cell.pen*up,0);g.fillText(cell.ch,0,base*up);}g.setTransform(1,0,0,1,0,0);
+ const bolder=face.bolder??0;g.lineJoin='round';g.lineWidth=Math.abs(bolder)*px*up;
+ for(const cell of cells){g.setTransform(sx,0,0,1,cell.pen*up,0);g.fillText(cell.ch,0,base*up);if(bolder){g.globalCompositeOperation=bolder>0?'source-over':'destination-out';g.strokeText(cell.ch,0,base*up);g.globalCompositeOperation='source-over';}}g.setTransform(1,0,0,1,0,0);
  const soft=blurCoverage(alphaCoverage(g.getImageData(0,0,hi.width,hi.height).data,hi.width,hi.height),sigma*up);
  const raster=document.createElement('canvas');raster.width=width;raster.height=height;const out=new ImageData(width,height),ink=hexRgb(face.fill);
  for(let y=0;y<height;y++)for(let u=0;u<width;u++){let a=0;for(let dy=0;dy<up;dy++)for(let dx=0;dx<up;dx++)a+=soft.data[(y*up+dy)*hi.width+u*up+dx];a/=up*up;const o=(y*width+u)*4;for(let n=0;n<3;n++)out.data[o+n]=paper[n]+(ink[n]-paper[n])*a;out.data[o+3]=255;}
@@ -782,10 +806,73 @@ function tunedFace(face:LetterFace,ctx:CanvasRenderingContext2D,region:{left:num
  const t=Math.max(.6,Math.min(1.3,want/reach)),tuned=fill.map((v,c)=>Math.max(0,Math.min(255,Math.round(paper[c]+(v-paper[c])*t))));
  return {...face,softness,fill:'#'+tuned.map(v=>v.toString(16).padStart(2,'0')).join('')};
 }
+// The face to draw one missing letter in, judged by how each candidate draws
+// the letters of the page most like it (an H and an M for an N): the same
+// size as theirs, then the closest in shape and ink, its strokes brought to
+// their thickness. `mismatch` 0-1 tells how close it came (letter-match.ts).
+export const FACE_LIMIT=.3;
+// Whether a face has a character itself. One it lacks is drawn by whatever
+// font the browser falls back to: exactly as if the face were not there, after
+// a serif and after a sans (either may be that very face, never both).
+const facesHave=new Map<string,boolean>();
+function faceHas(f:LetterFace,ch:string):boolean{
+ const key=[f.style,f.weight,f.family,ch].join('|'),known=facesHave.get(key);if(known!==undefined)return known;
+ const c=document.createElement('canvas');c.width=72;c.height=60;const g=c.getContext('2d',{willReadFrequently:true})!;
+ const draw=(family:string,after:string)=>{g.clearRect(0,0,72,60);g.font=`${f.style} ${f.weight} 36px "${family}", ${after}`;g.fillText(ch,12,44);return g.getImageData(0,0,72,60).data;};
+ const has=['serif','sans-serif'].some(after=>{const own=draw(f.family,after),none=draw('bide-no-such-font',after);return own.some((v,i)=>v!==none[i]);});
+ facesHave.set(key,has);return has;
+}
+function faceForLetter(ch:string,faces:LetterFace[],L:NonNullable<ReturnType<typeof lettering>>,own:{ch:string;cover:Cover}[],k:number):{face:LetterFace;mismatch:number}|undefined{
+ const like=mostLike(ch,own.map(o=>o.ch).filter(telling));if(!like.length)return undefined;
+ const weight=like.map((_,i)=>1/(1+i*.6)),page=like.map(c=>own.find(o=>o.ch===c)!.cover);
+ const tall=(c:Cover)=>{let top=-1,bottom=0;for(let y=0;y<c.height;y++){let m=0;for(let x=0;x<c.width;x++)m=Math.max(m,c.data[y*c.width+x]);if(m>=.4){if(top<0)top=y;bottom=y+1;}}return top<0?0:bottom-top;};
+ const drawn=(f:LetterFace)=>{const made=drawnLetters(like,f,k,L.bg,'judge');if(!made)return undefined;const on=made.raster.getContext('2d',{willReadFrequently:true})!,out=made.glyphs.map(g=>L.even(g,g.baseline!,L.bg,on));made.raster.width=0;return out.every(Boolean)?out as Cover[]:undefined;};
+ const mean=(v:number[])=>v.reduce((s,x,i)=>s+x*weight[i],0)/weight.reduce((a,b)=>a+b,0);
+ const judge=(f:LetterFace)=>{const d=drawn(f);if(!d)return undefined;const mass=Math.exp(mean(d.map((c,i)=>Math.log(Math.max(.01,coverMass(c))/Math.max(.01,coverMass(page[i]))))));return {face:f,mismatch:mean(d.map((c,i)=>letterFit(page[i],c).mismatch)),mass,cost:0};};
+ // Thickness: strokes are thickened or thinned (at most 3% of the size) until
+ // the ink of these letters agrees. Done before faces are compared: a print
+ // or a screen thickens every stroke, and the bold must not win for that.
+ const thick=(first:ReturnType<typeof judge>)=>{
+  if(!first||Math.abs(Math.log(first.mass))<=.04)return first;
+  let best=first,last={b:0,m:Math.log(first.mass)},at=first.mass<1?.012:-.012;
+  for(let i=0;i<3;i++){
+   const v=judge({...first.face,bolder:at});if(!v)break;const m=Math.log(v.mass);if(v.mismatch<=best.mismatch+.005&&Math.abs(m)<Math.abs(Math.log(best.mass)))best=v;
+   if(Math.abs(m)<.02||Math.abs(m-last.m)<1e-3)break;const next=Math.max(-.03,Math.min(.03,at-m*(at-last.b)/(m-last.m)));last={b:at,m};if(Math.abs(next-at)<.001)break;at=next;
+  }
+  return best;
+ };
+ let best:NonNullable<ReturnType<typeof judge>>|undefined;
+ for(const [n,f] of faces.entries()){
+  if(!faceHas(f,ch))continue;
+  // (The matched face was sized on the whole line; another one is sized here, on these letters.)
+  let sized=f;if(n){const d=drawn(f);if(!d)continue;const ratio=mean(d.map((c,i)=>Math.log(Math.max(1,tall(page[i]))/Math.max(1,tall(c)))));sized={...f,size:f.size*Math.max(.8,Math.min(1.25,Math.exp(ratio)))};}
+  const v=thick(judge(sized));if(!v)continue;v.cost=v.mismatch+.5*Math.abs(Math.log(v.mass))+1.5*Math.abs(v.face.bolder??0)+(n?.01:0);if(!best||v.cost<best.cost)best=v;
+ }
+ if(!best)return undefined;
+ return {face:best.face,mismatch:best.mismatch};
+}
 // `face`: the face matched with the line. It rules where letters laid by
 // their ink go; unless `face.draw` is false, letters the page cannot lend are
 // drawn in it (the caller chose a font for this edit), listed in `drawn`.
-export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[],faceOf?:LetterFace|(()=>Promise<LetterFace|undefined>),{overDrawingOnly=false,tune=true,ink=1,ai}:{overDrawingOnly?:boolean;tune?:boolean;ink?:number;ai?:AiLetters}={}){
+// The pixels of a line with its paper's slow change of colour taken out, as if
+// it stood on `bg` all along: the paper of each column is read in the rows just
+// above and below the line (wide medians, which skip a neighbour's letters).
+// The pixels themselves where the paper is one colour.
+function levelled(area:ImageData,bg:number[],above:number,below:number):Uint8ClampedArray{
+ const {width:w,height:h,data}=area,half=Math.max(8,Math.round((below-above)*.5)),step=8,n=Math.ceil(w/step)+1;
+ const read=(row:number)=>Array.from({length:n},(_,i)=>[0,1,2].map(c=>{const v:number[]=[];for(let x=Math.max(0,i*step-half);x<=Math.min(w-1,i*step+half);x++)v.push(data[(row*w+x)*4+c]);return v.length?v.sort((a,b)=>a-b)[v.length>>1]:bg[c];}));
+ const a=read(above),b=read(below);if([...a,...b].every(v=>v.every((x,c)=>Math.abs(x-bg[c])<=5)))return data;
+ // A column whose two rows disagree has something else than paper in one of them: the nearer to the line's paper counts.
+ for(let i=0;i<n;i++)if(a[i].some((x,c)=>Math.abs(x-b[i][c])>24)){const far=(v:number[])=>Math.max(...v.map((x,c)=>Math.abs(x-bg[c])));if(far(a[i])<far(b[i]))b[i]=a[i];else a[i]=b[i];}
+ const out=Uint8ClampedArray.from(data);
+ for(let x=0;x<w;x++){const i=Math.floor(x/step),f=x/step-i,j=Math.min(n-1,i+1);for(let c=0;c<3;c++){const u=a[i][c]*(1-f)+a[j][c]*f,d=b[i][c]*(1-f)+b[j][c]*f;for(let y=0;y<h;y++){const t=below>above?Math.max(0,Math.min(1,(y-above)/(below-above))):0;out[(y*w+x)*4+c]=data[(y*w+x)*4+c]-(u*(1-t)+d*t)+bg[c];}}}
+ return out;
+}
+// `sheets`: letters kept from earlier documents (letter-store.ts). `otherFaces`:
+// more faces to draw a missing letter in, when another one draws it closer.
+// `poor`: called instead of drawing when no face comes close to the line's letters.
+type EditOptions={overDrawingOnly?:boolean;tune?:boolean;ink?:number;ai?:AiLetters;sheets?:()=>Promise<LetterSheet[]>;otherFaces?:(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],face:LetterFace)=>Promise<LetterFace[]>;poor?:(letters:string[])=>void};
+export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:string,pageRegions:TextRegion[]=[],sources:LetterSource[]=[],faceOf?:LetterFace|(()=>Promise<LetterFace|undefined>),{overDrawingOnly=false,tune=true,ink=1,ai,sheets,otherFaces,poor}:EditOptions={}){
  if(lineRegion.kind!=='ocr'||!lineRegion.glyphs)return undefined;
  // Everything below works in raster pixels, `k` per page unit.
  // A scanned PDF is cut at the scan's own resolution when the render budget
@@ -833,12 +920,42 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  }
  const ruled={...layout,ruler,rulerFrom};
  let plan=ruler?planGlyphEdit(read,cells,wanted,library,ruled):quick;
- // A letter missing from this page: look for it on the other pages.
- for(const other of otherPages){
-  if(plan||other.page.id===p.id)continue;
-  if(!planGlyphEdit(read,cells,wanted,other.regions.flatMap(r=>r.glyphs?lineCells(r.text,r.glyphs)?.filter(g=>!g.space&&g.ch!==UNREAD).map(g=>({...g,y0:0,y1:0,source:r.id}))??[]:[]),layout)&&!plan)continue;
-  const source=levelRaster(await offscreenComposite(other.page,k),other.frame,k,fill);rasters.set(other.page.id,source);
-  plan=planGlyphEdit(read,cells,wanted,[...library,...letterLibrary(source,other.regions,metrics.xHeight,region,other.page.id)],ruled);
+ const lackingNow=()=>[...new Set(Array.from(wanted))].filter(ch=>/\S/.test(ch)&&ch!==UNREAD&&!cells.some(cell=>cell.ch===ch)&&!library.some(l=>l.ch===ch));
+ const L=plan||overDrawingOnly||!lackingNow().length?undefined:lettering(raster,region,cells,baseline),papers=new Map<string,number[]>(),composed:string[]=[];
+ const replan=()=>{plan=planGlyphEdit(read,cells,wanted,library,ruled);};
+ // A letter missing from this page: another page of the document in the same lettering, then a sheet kept from an earlier one.
+ const lend=(from:HTMLCanvasElement,regions:TextRegion[],id:string,base?:number)=>{const found=lettersElsewhere(L!,from,regions,lackingNow(),id,base);if(!found.length)return;rasters.set(id,from);for(const r of regions)papers.set(id+'|'+r.id,paperOf(from.getContext('2d',{willReadFrequently:true})!,r));library.push(...found);replan();};
+ if(L)for(const other of otherPages){
+  if(plan||!lackingNow().length)break;if(other.page.id===p.id||!lackingNow().some(ch=>other.regions.some(r=>r.text.includes(ch))))continue;
+  lend(levelRaster(await offscreenComposite(other.page,k),other.frame,k,fill),other.regions,other.page.id);
+ }
+ if(L&&!plan&&sheets)for(const sheet of await sheets().catch(()=>[])){
+  if(plan||!lackingNow().length)break;const has=new Set(sheet.glyphs.map(g=>g.ch));
+  if(!lackingNow().some(ch=>has.has(ch))||Math.abs(sheet.tall-metrics.xHeight)>Math.max(2,metrics.xHeight*.6)||hexRgb(sheet.color).some((v,n)=>Math.abs(v-L.ink[n])>30))continue;
+  const kept=await sheetRaster(sheet).catch(()=>undefined);if(kept)lend(kept.raster,[kept.region],'sheet:'+sheet.id,sheet.baseline);
+ }
+ // Then built from pieces of the page's own letters (letter-compose.ts).
+ if(L&&!plan&&lackingNow().some(ch=>pieceLetters(ch).length)){
+  const lacking=lackingNow(),pieces=[...new Set(lacking.flatMap(pieceLetters))].filter(ch=>!library.some(l=>l.ch===ch)&&!cells.some(cell=>cell.ch===ch)),lent=page.length?verifiedLibrary(raster,page,region,cells,baseline,pieces,blocked,p.id):[];
+  const clear=[...cells.flatMap((c,i)=>c.space||fused[i]||c.i0===undefined?[]:[{...c,y0:region.top,y1:region.top+region.height,baseline,page:p.id,source:''} as LibraryGlyph]),...library,...lent].filter(g=>!g.fused);
+  const strength=Math.max(40,...[0,1,2].map(n=>Math.abs(L.ink[n]-L.bg[n])));
+  const inkFor=(ch:string):Ink|undefined=>{
+   const g=clear.find(g=>g.ch===ch);if(!g||g.i0===undefined||g.i1===undefined)return undefined;
+   const from=rasters.get(g.page??p.id)??raster,on=from.getContext('2d',{willReadFrequently:true})!,x0=Math.max(0,Math.floor(Math.max(g.x0,g.i0-3))),x1=Math.min(from.width,Math.ceil(Math.min(g.x1,g.i1+3))),y0=Math.max(0,Math.floor(g.y0)-1),y1=Math.min(from.height,Math.ceil(g.y1)+1);if(x1<=x0||y1<=y0)return undefined;
+   const lender=page.find(r=>r.id===g.source),paper=papers.get(g.page+'|'+g.source)??(lender?paperOf(on,lender):L.bg),d=on.getImageData(x0,y0,x1-x0,y1-y0).data,data=new Float32Array((x1-x0)*(y1-y0));
+   for(let i=0;i<data.length;i++){const v=Math.max(...[0,1,2].map(n=>Math.abs(d[i*4+n]-paper[n])))/strength;data[i]=v<.03?0:Math.min(1.2,v);}
+   return {data,width:x1-x0,height:y1-y0,base:Math.round(g.baseline??baseline)-y0};
+  };
+  // The x-height as this lettering's own small letters show it.
+  const small=clear.filter(g=>'acemnorsuvwxz'.includes(g.ch)).flatMap(g=>{const i=inkFor(g.ch);if(!i)return [];for(let n=0;n<i.data.length;n++)if(i.data[n]>=.35)return [i.base-Math.floor(n/i.width)];return [];}).sort((a,b)=>a-b),xHeight=small.length?small[small.length>>1]:undefined;
+  const made=lacking.flatMap(ch=>{const ink=composeLetter(ch,inkFor,xHeight);return ink?[{ch,ink}]:[];});
+  if(made.length){
+   const up=Math.max(...made.map(m=>m.ink.base)),down=Math.max(...made.map(m=>m.ink.height-m.ink.base)),strip=document.createElement('canvas');strip.width=made.reduce((n,m)=>n+m.ink.width+8,8);strip.height=up+down+4;const g=strip.getContext('2d',{willReadFrequently:true})!;let x=8;const at:{ch:string;x0:number;x1:number}[]=[];
+   const all=g.createImageData(strip.width,strip.height);for(let i=0;i<all.data.length;i++)all.data[i]=i%4===3?255:L.bg[i%4];
+   for(const {ch,ink} of made){for(let v=0;v<ink.height;v++)for(let u=0;u<ink.width;u++){const c=ink.data[v*ink.width+u];if(!c)continue;const o=((v+2+up-ink.base)*strip.width+x+u)*4;for(let n=0;n<3;n++)all.data[o+n]=Math.max(0,Math.min(255,Math.round(L.bg[n]+(L.ink[n]-L.bg[n])*c)));}at.push({ch,x0:x-3,x1:x+ink.width+3});x+=ink.width+8;}
+   g.putImageData(all,0,0);const id='made:'+region.id,centres=inkMiddles(g,{top:0,height:strip.height},L.bg,at);rasters.set(id,strip);
+   at.forEach((c,i)=>{if(centres[i]){library.push({...c,y0:0,y1:strip.height,source:'made',baseline:up+2,page:id,...centres[i]});composed.push(c.ch);}});replan();
+  }
  }
  // Letters found nowhere, when the user agreed to it: redrawn by the AI letters
  // server in this line's lettering (ai-letters.ts), from the line itself, then
@@ -855,15 +972,26 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  }
  // Letters found nowhere, when a font was chosen: drawn in the matched face.
  // The line keeps every letter it has; only those are new.
- let drawn:string[]=[],drawnFace:LetterFace|undefined;
+ let drawn:string[]=[],drawnFace:LetterFace|undefined,closeness:number|undefined;
  if(!plan&&face&&face.draw!==false){
-  const lacking=[...new Set(Array.from(wanted))].filter(ch=>/\S/.test(ch)&&ch!==UNREAD&&!cells.some(cell=>cell.ch===ch)&&!library.some(l=>l.ch===ch));
-  const paper=paperOf(rctx,region);
+  const lacking=lackingNow(),paper=paperOf(rctx,region);
   // `tune` false: the face as given (the user set its softness); `ink`: its ink made that much stronger or weaker.
   drawnFace=busy||!tune?face:tunedFace(face,rctx,region,paper,k);
-  const inked=ink===1||!/^#[0-9a-f]{6}$/i.test(drawnFace.fill)?drawnFace:{...drawnFace,fill:'#'+hexRgb(drawnFace.fill).map((v,n)=>Math.max(0,Math.min(255,Math.round(paper[n]+(v-paper[n])*ink))).toString(16).padStart(2,'0')).join('')};
-  const made=lacking.length?drawnLetters(lacking,inked,k,paper,'font:'+region.id):undefined;
-  if(made){rasters.set('font:'+region.id,made.raster);plan=planGlyphEdit(read,cells,wanted,[...library,...made.glyphs],ruled);if(plan)drawn=lacking;}
+  const inked=(f:LetterFace):LetterFace=>ink===1||!/^#[0-9a-f]{6}$/i.test(f.fill)?f:{...f,fill:'#'+hexRgb(f.fill).map((v,n)=>Math.max(0,Math.min(255,Math.round(paper[n]+(v-paper[n])*ink))).toString(16).padStart(2,'0')).join('')};
+  // Each missing letter in the face that draws the page's letters like it closest.
+  if(tune&&L&&lacking.length){
+   const base=drawnFace,own=cells.flatMap((c,i)=>{if(c.space||fused[i]||!telling(c.ch))return [];const cover=L.even(c,baseline,L.bg);return cover?[{ch:c.ch,cover}]:[];}),others=otherFaces?(await otherFaces(raster,region,page,base).catch(()=>[])).map(o=>({...o,softness:base.softness,fill:base.fill})):[],per:Record<string,LetterFace>={},far:string[]=[];
+   // The page's other lines in this very lettering say more: a short line may hold no letter like the missing one.
+   if(own.length&&!region.angle)for(const o of page.filter(o=>o.id!==region.id&&o.kind==='ocr'&&o.glyphs&&!o.angle&&[...o.text].some(ch=>telling(ch)&&!own.some(q=>q.ch===ch))&&new Set([...o.text].filter(ch=>L.mineAll.has(ch))).size>=2).slice(0,24)){
+    const line=L.line(o);if(!line)continue;const v=L.judge(line.own,line.base,line.paper,line.fused);if(!v.ok||v.shared<2)continue;
+    line.own.forEach((g,i)=>{if(g.space||line.fused[i]||!telling(g.ch)||own.some(q=>q.ch===g.ch))return;const cover=L.even({...g,...line.middles[i]},line.base+v.dy,line.paper);if(cover)own.push({ch:g.ch,cover});});
+   }
+   if(own.length)for(const ch of lacking){const picked=faceForLetter(ch,[base,...others],L,own,k);if(!picked){if(![base,...others].some(f=>faceHas(f,ch)))far.push(ch);continue;}closeness=Math.max(closeness??0,picked.mismatch);if(picked.mismatch>FACE_LIMIT)far.push(ch);per[ch]=picked.face;}
+   if(Object.keys(per).length)drawnFace={...base,per};
+   if(poor&&(far.length||!own.length)){poor(far.length?far:lacking);return undefined;}
+  }
+  const strips=lacking.map((ch,n)=>{const own=drawnFace!.per?.[ch],made=drawnLetters([ch],inked(own?tune?own:{...own,softness:drawnFace!.softness}:drawnFace!),k,paper,'font:'+n);return made&&{id:'font:'+n,...made};});
+  if(lacking.length&&strips.every(Boolean)){for(const m of strips){rasters.set(m!.id,m!.raster);library.push(...m!.glyphs);}replan();if(plan)drawn=lacking;}
  }
  if(!plan)return undefined;
  // Whole pixels: a placed piece moves by a whole number of them from where it was cut.
@@ -871,11 +999,17 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // The 300 dpi source scale is fractional in PDF points. Raster bounds and
  // array indices must still be integers; divide by k only for page placement.
  const pad=Math.ceil(k),sidePad=Math.ceil(2*k),rowPad=Math.ceil(8*k);
- const top=Math.max(0,Math.floor(region.top)-pad),bottom=Math.min(H,Math.ceil(region.top+region.height)+pad),endX=Math.min(W,Math.ceil(Math.max(plan.oldEnd,plan.end,...pieces.map(q=>q.at===undefined?0:startX+q.at+q.x1-q.x0),pieces.some(q=>q.at===undefined)?startX+width:0))+pad);
+ let top=Math.max(0,Math.floor(region.top)-pad),bottom=Math.min(H,Math.ceil(region.top+region.height)+pad);const endX=Math.min(W,Math.ceil(Math.max(plan.oldEnd,plan.end,...pieces.map(q=>q.at===undefined?0:startX+q.at+q.x1-q.x0),pieces.some(q=>q.at===undefined)?startX+width:0))+pad);
  // Analyse the whole line plus a margin of rows to see where blobs lead.
  const ax0=Math.max(0,Math.floor(Math.min(region.left,startX))-sidePad),ax1=Math.min(W,Math.max(endX,Math.ceil(region.left+region.width)+sidePad)),ay0=Math.max(0,top-rowPad),ay1=Math.min(H,bottom+rowPad);
  const ctx=raster.getContext('2d',{willReadFrequently:true})!,area=ctx.getImageData(ax0,ay0,ax1-ax0,ay1-ay0),bg=paperOf(ctx,region);
- const own=ownInk(area.data,area.width,area.height,bg,top-ay0,bottom-ay0);
+ // Over a gradient the line's one paper colour is not its paper at both ends:
+ // there the ground itself passed for ink, and old letters stayed on the page
+ // under the new ones. Ink is told from the paper column by column instead.
+ const level=levelled(area,bg,Math.max(0,top-1-ay0),Math.min(area.height-1,bottom-ay0));
+ const own=ownInk(level,area.width,area.height,bg,top-ay0,bottom-ay0,2);
+ // The patch covers the soft rows of the letters it takes off.
+ for(let y=0;y<area.height;y++)if((y+ay0<top||y+ay0>=bottom)&&own.subarray(y*area.width,(y+1)*area.width).includes(1)){top=Math.min(top,y+ay0);bottom=Math.max(bottom,y+ay0+1);}
  // Over a drawing: the page's own pixels there, and how strong the line's ink is on plain paper.
  const real=busy?truth.getContext('2d',{willReadFrequently:true})!.getImageData(ax0,ay0,ax1-ax0,ay1-ay0):area,flatInk=hexRgb(region.color||'#000000'),inkStrength=Math.max(40,...[0,1,2].map(n=>Math.abs(flatInk[n]-bg[n])));
  // Soft letters fade below the ink threshold over a pixel or two. That fringe
@@ -884,7 +1018,7 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // new ones. Where letters leave, the paper is the scan's own, noise included:
  // pixels of this line's band away from any ink, not one flat colour (a
  // smooth patch shows on a noisy scan once zoomed in).
- const aw=area.width,ah=area.height,away=(i:number)=>Math.max(Math.abs(area.data[i*4]-bg[0]),Math.abs(area.data[i*4+1]-bg[1]),Math.abs(area.data[i*4+2]-bg[2]));
+ const aw=area.width,ah=area.height,away=(i:number)=>Math.max(Math.abs(level[i*4]-bg[0]),Math.abs(level[i*4+1]-bg[1]),Math.abs(level[i*4+2]-bg[2]));
  const fringe=new Uint8Array(aw*ah),nearInk=new Uint8Array(aw*ah);
  for(let y=0;y<ah;y++)for(let x=0;x<aw;x++){
   const i=y*aw+x;if(away(i)<=16)continue;
@@ -930,7 +1064,7 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
    // Borrowed letter: copy its ink, moved so its baseline sits on this line's baseline.
    const from=rasters.get(q.page??p.id)??raster,dy=Math.round(baseline-(q.baseline??baseline)),sy=Math.max(0,top-dy),sh=Math.min(from.height,top-dy+patchH)-sy;
    // Its paper may differ from this line's (banded table rows): the ink is kept, the paper exchanged.
-   const lender=page.find(r=>r.id===q.source),paper=lender?paperOf(from.getContext('2d',{willReadFrequently:true})!,lender):bg,strength=Math.max(40,...[0,1,2].map(n=>Math.abs(hexRgb(region.color||'#000000')[n]-paper[n])));
+   const lender=page.find(r=>r.id===q.source),paper=papers.get(q.page+'|'+q.source)??(lender?paperOf(from.getContext('2d',{willReadFrequently:true})!,lender):bg),strength=Math.max(40,...[0,1,2].map(n=>Math.abs(hexRgb(region.color||'#000000')[n]-paper[n])));
    if(sh>0){const src=from.getContext('2d',{willReadFrequently:true})!.getImageData(q.x0,sy,w,sh),offset=sy-(top-dy);
     for(let y=0;y<sh;y++)for(let dx=Math.max(0,-x);dx<w&&x+dx<patchW;dx++){const i=(y*w+dx)*4,dist=Math.max(...[0,1,2].map(n=>Math.abs(src.data[i+n]-paper[n])));if(dist>6&&y+offset<patchH){const o=((y+offset)*patchW+x+dx)*4,cover=Math.min(1,dist/strength);for(let n=0;n<3;n++)out.data[o+n]=under?Math.round(out.data[o+n]+(inkTrue[n]-out.data[o+n])*cover):overBackground(src.data[i+n],cover,paper[n],bg[n]);out.data[o+3]=255;}}}
   }else if(!q.blank)for(let y=0;y<patchH&&y+top<ay1;y++)for(let dx=Math.max(0,-x);dx<w&&x+dx<patchW;dx++){
@@ -945,6 +1079,48 @@ export async function glyphEditPatch(c:Canvas,p:Page,lineRegion:TextRegion,next:
  // twice they would only come back softer.
  if(f.angle)for(let y=0;y<patchH&&y+top<ay1;y++)for(let u=0;u<patchW;u++){const o=(y*patchW+u)*4,ai=((y+top-ay0)*area.width+(u+startX-ax0))*4;if(out.data[o]===real.data[ai]&&out.data[o+1]===real.data[ai+1]&&out.data[o+2]===real.data[ai+2]&&out.data[o+3]===real.data[ai+3])out.data[o+3]=0;}
  const patch=document.createElement('canvas');patch.width=patchW;patch.height=patchH;patch.getContext('2d')!.putImageData(out,0,0);
- return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined&&q.source!=='font'),drawn,...(aiDrawn.length?{aiDrawn}:{}),...(drawn.length&&drawnFace?{drawnFace:{...drawnFace,score:undefined,draw:undefined},drawnInk:ink}:{})});
+ return Object.assign(turnLayer(new FabricImage(patch,{left:startX/k,top:top/k,scaleX:1/k,scaleY:1/k}),lineRegion),{id:uid(),name:`Edited text: ${next.slice(0,40)}`,editedText:next,ocrOriginalBounds:originalFieldBounds(lineRegion),borrowed:plan.pieces.some(q=>q.source!==undefined&&q.source!=='font'&&q.source!=='made'),lent:plan.pieces.some(q=>q.page?.startsWith('sheet:'))?'document':plan.pieces.some(q=>otherPages.some(o=>o.page.id!==p.id&&o.page.id===q.page))?'page':'line',drawn,...(composed.length?{composed}:{}),...(closeness!==undefined?{closeness}:{}),...(aiDrawn.length?{aiDrawn}:{}),...(drawn.length&&drawnFace?{drawnFace:{...drawnFace,score:undefined,draw:undefined},drawnInk:ink}:{})});
+}
+// A kept sheet as a line of letters on a raster.
+async function sheetRaster(sheet:LetterSheet){
+ const image=await createImageBitmap(sheet.png),raster=document.createElement('canvas');raster.width=image.width;raster.height=image.height;raster.getContext('2d',{willReadFrequently:true})!.drawImage(image,0,0);image.close();
+ const first=sheet.glyphs[0],last=sheet.glyphs[sheet.glyphs.length-1],region={id:'sheet',text:sheet.glyphs.map(g=>g.ch).join(''),left:first.x0,top:0,width:last.x1-first.x0,height:raster.height,size:sheet.height,baseline:sheet.baseline,fontName:'',bold:false,italic:false,color:sheet.color,background:sheet.background,kind:'ocr',glyphs:sheet.glyphs} as TextRegion;
+ return {raster,region};
+}
+type PageBefore={raster:HTMLCanvasElement;edits:{left:number;top:number;width:number;height:number}[]};
+const editRects=(c:Canvas)=>c.getObjects().filter(o=>typeof (o as Tagged&{editedText?:string}).editedText==='string'||o instanceof Textbox).map(o=>o.getBoundingRect());
+// An image page before its edit is placed; a PDF page is always read from its file.
+export const pageBefore=async(c:Canvas,p:Page):Promise<PageBefore|undefined>=>p.source?undefined:{edits:editRects(c),raster:await pageComposite(c,p)};
+// The letters of an edited line's lettering, from it and the page's lines
+// proven alike, as a sheet to keep for later documents: each character at most
+// twice, in alphabetical order. `before`: an image page as it was before the
+// edit (`pageBefore`), whose letters the edit now covers. `known`: sheets kept before; one in this very
+// lettering is taken in (`instead`). Letters drawn by an edit are never kept.
+export async function letterSheet(c:Canvas,p:Page,lineRegion:TextRegion,pageRegions:TextRegion[],known:LetterSheet[]=[],before?:PageBefore):Promise<{sheet:LetterSheet;instead:string[]}|undefined>{
+ if(lineRegion.kind!=='ocr'||!lineRegion.glyphs||lineRegion.angle)return undefined;
+ const budget=letterScale(lineRegion,p),native=p.source?await pdfScanScale(p.source,p.index):undefined,k=native!==undefined&&native<=budget?native:budget,region=scaledRegion(lineRegion,k);
+ const edits=p.source?[]:before?.edits??editRects(c),covered=(r:TextRegion)=>edits.some(b=>b.left<r.left+r.width&&b.left+b.width>r.left&&b.top<r.top+r.height&&b.top+b.height>r.top);
+ if(covered(lineRegion))return undefined;
+ const others=pageRegions.filter(r=>r.id!==lineRegion.id&&r.kind==='ocr'&&r.glyphs&&!r.angle&&!covered(r)).map(r=>scaledRegion(r,k)),raster=k===1?before?.raster??await pageComposite(c,p):await previewCanvas(p.source!,p.index,k,Math.ceil(p.width*k),Math.ceil(p.height*k));
+ if(measuredRaster(raster,region,others).busy)return undefined;
+ const cells=lineCells(region.text,region.glyphs!),target=rowInk(raster,region),metrics=lineMetrics(target.rows);if(!cells||!metrics)return undefined;
+ const ctx=raster.getContext('2d',{willReadFrequently:true})!,middles=inkMiddles(ctx,region,paperOf(ctx,region),cells);cells.forEach((cell,i)=>Object.assign(cell,middles[i]));
+ const base=target.y0+metrics.baseline,L=lettering(raster,region,cells,base);if(!L)return undefined;
+ type Kept={ch:string;x0:number;x1:number;y0:number;y1:number;base:number;paper:number[];on:CanvasRenderingContext2D};const kept=new Map<string,Kept[]>();
+ const take=(own:{ch:string;space?:boolean}[],m:({i0:number;i1:number}|undefined)[],fused:boolean[],y0:number,y1:number,base:number,paper:number[],on:CanvasRenderingContext2D)=>own.forEach((g,i)=>{const list=kept.get(g.ch)??[];if(g.space||g.ch===UNREAD||fused[i]||!m[i]||list.length>=2)return;kept.set(g.ch,[...list,{ch:g.ch,x0:m[i]!.i0,x1:m[i]!.i1,y0,y1,base,paper,on}]);});
+ take(cells,middles,fusedCells(cells),region.top,region.top+region.height,base,L.bg,ctx);
+ for(const r of others.slice(0,80)){if(new Set([...r.text].filter(ch=>L.mineAll.has(ch))).size<2||[...r.text].every(ch=>/\s/.test(ch)||(kept.get(ch)?.length??0)>=2))continue;const line=L.line(r);if(!line)continue;const v=L.judge(line.own,line.base,line.paper,line.fused);if(v.ok&&v.shared>=2)take(line.own,line.middles,line.fused,r.top,r.top+r.height,line.base+v.dy,line.paper,ctx);}
+ const instead:string[]=[];
+ for(const s of known.filter(s=>Math.abs(s.tall-metrics.xHeight)<=2).slice(0,8)){const drawn=await sheetRaster(s).catch(()=>undefined);if(!drawn)continue;const on=drawn.raster.getContext('2d',{willReadFrequently:true})!,line=L.line(drawn.region,on);if(!line)continue;const v=L.judge(line.own,s.baseline,line.paper,line.fused,on);if(!v.ok||v.shared<3)continue;instead.push(s.id);take(line.own,line.middles,line.fused,0,drawn.raster.height,s.baseline+v.dy,line.paper,on);}
+ const list=[...kept.values()].flat().sort((a,b)=>a.ch<b.ch?-1:a.ch>b.ch?1:0);if(kept.size<6)return undefined;
+ const gap=8,up=Math.ceil(Math.max(...list.map(g=>g.base-g.y0)))+2,down=Math.ceil(Math.max(...list.map(g=>g.y1-g.base)))+2,out=document.createElement('canvas');out.width=list.reduce((n,g)=>n+Math.ceil(g.x1)-Math.floor(g.x0)+gap,gap);out.height=up+down;
+ const o=out.getContext('2d',{willReadFrequently:true})!,paper=L.bg,hex=(v:number[])=>'#'+v.map(n=>Math.round(n).toString(16).padStart(2,'0')).join('');o.fillStyle=hex(paper);o.fillRect(0,0,out.width,out.height);const glyphs:LetterSheet['glyphs']=[];let x=gap;
+ for(const g of list){
+  const sx=Math.max(0,Math.floor(g.x0)-2),w=Math.min(g.on.canvas.width,Math.ceil(g.x1)+2)-sx,y0=Math.max(0,Math.floor(g.y0)-1),h=Math.min(g.on.canvas.height,Math.ceil(g.y1)+1)-y0,d=g.on.getImageData(sx,y0,w,h),dy=up-Math.round(g.base)+y0,strength=Math.max(40,...[0,1,2].map(n=>Math.abs(L.ink[n]-g.paper[n])));
+  const to=o.getImageData(x-2,dy,w,h);for(let i=0;i<d.data.length;i+=4){const far=Math.max(...[0,1,2].map(n=>Math.abs(d.data[i+n]-g.paper[n])));if(far<=6)continue;for(let n=0;n<3;n++)to.data[i+n]=overBackground(d.data[i+n],Math.min(1,far/strength),g.paper[n],paper[n]);}
+  o.putImageData(to,x-2,dy);const wide=Math.ceil(g.x1)-Math.floor(g.x0);glyphs.push({ch:g.ch,x0:x-3,x1:x+wide+3});x+=wide+gap;
+ }
+ const png=await new Promise<Blob|null>(resolve=>out.toBlob(resolve,'image/png'));if(!png)return undefined;
+ return {sheet:{id:uid(),at:Date.now(),glyphs,height:region.height,baseline:up,tall:metrics.xHeight,color:hex(L.ink),background:hex(paper),png},instead};
 }
 const hexRgb=(hex:string)=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)||0);

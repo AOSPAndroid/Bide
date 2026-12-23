@@ -5,6 +5,7 @@ import {extendedFonts} from '../font-library';
 import {extraFonts} from '../extra-fonts';
 import {WEB_FONTS,fontIndex,describeGlyph,shortlist,loadWebFont,descriptorDistance,type Descriptor} from '../web-fonts';
 import {bundledFonts} from '../font-catalog';
+import {ensureFont} from '../fonts';
 import {familyWeights,baseFamily} from '../font-weights';
 import type {TextRegion} from '../text-regions';
 import {lineCells,UNREAD} from '../glyph-edit';
@@ -605,4 +606,18 @@ function groupFace(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion
   return best?.family;
  })());
  return groupFaces.get(key)!;
+}
+
+// Other faces worth trying for a letter the page lacks: the matched family in
+// its other weights, and the families whose letters look most like the line's.
+const nearFaces=new Map<string,Promise<string[]>>();
+export async function otherLetterFaces(raster:HTMLCanvasElement,region:TextRegion,regions:TextRegion[],face:{family:string;weight:string|number;style:string;size:number;fill:string;softness:number},also:string[]=[]){
+ const key=region.id+'|'+region.text+'|'+Math.round(region.width);
+ if(!nearFaces.has(key)){if(nearFaces.size>60)nearFaces.clear();const s=samplePixels(raster,region,regions);nearFaces.set(key,s?rankOcrFonts([s.font],textFaces()).then(r=>r.slice(0,3).map(f=>f.family),()=>[]):Promise.resolve([]));}
+ const out:(typeof face)[]=[],seen=new Set([face.family+face.weight]),add=(family:string,weight:string|number)=>{if(seen.has(family+weight))return;seen.add(family+weight);out.push({...face,family,weight});};
+ for(const family of new Set([baseFamily(face.family),...also.map(baseFamily),...await nearFaces.get(key)!])){
+  await ensureFont(family).catch(()=>{});add(family,'normal');add(family,'bold');
+  if(family===baseFamily(face.family))for(const w of familyWeights(family)){await ensureFont(w.family).catch(()=>{});add(w.family,'normal');}
+ }
+ return out;
 }

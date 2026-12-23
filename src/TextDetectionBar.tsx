@@ -5,6 +5,7 @@ import type {ReplacementBackground} from './detected-text';
 import type {TextRegion} from './text-regions';
 import {useEffect,useRef,useState} from 'react';
 import {bundledOcrLanguages,defaultOcrLanguages,languageLabel,type OcrLanguage} from './ocr-languages';
+import {letterSheets,lettersKept,keepLetters} from './letter-store';
 import {aiLettersServer,setAiLettersServer,serverHost} from './ai-letters';
 import {HOSTED_BUILD} from './build-flags';
 
@@ -47,6 +48,7 @@ export default function TextDetectionBar({yourFonts=[],webFonts=[],onAddFont,ai,
    <label title="Original lettering keeps the scan pixels or exact embedded PDF font. New font explicitly allows a replacement typeface.">Edit with<select aria-label="Edit image text with" value={settings.editMode} onChange={e=>onChange({editMode:e.target.value as OcrSettings['editMode']})}>
     <option value="letters">{ocr?'Original letters':'Original PDF font'}</option><option value="font">New font</option>
    </select></label>
+  {ocr&&<KeptLetters/>}
   {ocr&&!HOSTED_BUILD&&<AiLettersSetting/>}
   <label title="Smart splits large gaps such as avatar initials beside a message. Words lets you edit each word separately.">OCR selection<select aria-label="OCR selection grouping" value={settings.grouping} onChange={e=>onChange({grouping:e.target.value as OcrGrouping})}>
    <option value="smart">Smart groups</option><option value="words">Individual words</option><option value="lines">Whole lines</option>
@@ -73,6 +75,12 @@ export default function TextDetectionBar({yourFonts=[],webFonts=[],onAddFont,ai,
  </div>;
 }
 
+// Letters kept on this device for later documents in the same lettering (letter-store.ts).
+function KeptLetters(){
+ const [on,setOn]=useState(lettersKept()),[count,setCount]=useState(0);
+ useEffect(()=>{let live=true;void letterSheets().then(l=>{if(live)setCount(l.length);});return()=>{live=false;};},[on]);
+ return <label title="Letters of the scans you edit are kept in this browser, to lend one to a later document in the very same lettering. Single letters only, never the text, and nothing is uploaded. Turning this off deletes them."><input type="checkbox" checked={on} onChange={e=>{const next=e.target.checked;setOn(next);void keepLetters(next);}}/>Remember letters on this device{on&&count?` (${count} lettering${count===1?'':'s'})`:''}</label>;
+}
 // The optional AI letters server (tools/emuru-server). Empty: off. Set: a refused
 // edit offers "Redraw with AI", which names the server before the line is uploaded.
 function AiLettersSetting(){

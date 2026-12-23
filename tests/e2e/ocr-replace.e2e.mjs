@@ -133,13 +133,13 @@ test('editing image text reuses the original letters; find & replace fixes every
   assert.match(await page.locator('[aria-live=polite]').innerText(),/^1 detected line contains/);
   await page.getByRole('button',{name:'Replace all'}).click();await page.getByText('Replaced in',{exact:false}).last().waitFor({timeout:60000});saved=await layers();
   assert.ok(saved.some(l=>/^Edited text: Titulaire: Jean MARTIN/.test(l.name)),'find & replace patch');
-  // Missing letters must not silently replace the original face with a font.
+  // A character no font here can draw changes nothing.
   const original=await page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas;});
   await page.locator('.detected-text-overlay button[aria-label*="Repas"]').press('Enter');
-  const requested='Repas: Les repas ne sont pas compris (zzz).',repas=page.getByLabel('New text');await repas.fill(requested);await page.getByRole('button',{name:'Apply',exact:true}).click();
+  const requested='Repas: Les repas ne sont pas compris (漢).',repas=page.getByLabel('New text');await repas.fill(requested);await page.getByRole('button',{name:'Apply',exact:true}).click();
   // The refusal stays in the edit dialog and names what the line lacks.
   const refusal=page.locator('.lettering-refusal');await refusal.waitFor({timeout:60000});
-  assert.match(await refusal.innerText(),/Cannot keep the original lettering: .*“z”.*does not appear in this line|Cannot keep the original lettering: the characters .*“z”/);
+  assert.match(await refusal.innerText(),/Cannot keep the original lettering: .*“漢”.*does not appear in this line|Cannot keep the original lettering: the characters .*“漢”/);
   assert.deepEqual(await page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas;}),original,'refused edit leaves every original layer unchanged');
   assert.equal(await repas.inputValue(),requested,'the refused edit retains the typed text');
   assert.ok(await page.getByRole('button',{name:'Use a font for this edit'}).isVisible(),'a font is offered as an explicit choice');

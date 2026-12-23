@@ -17,7 +17,7 @@ self.onmessage=(event:MessageEvent)=>{
         case 'scanScale':result=engine.scanScale(args.source,args.index);break;
         case 'detectText':result=engine.detectPdfText(args.source,args.index);break;
         case 'removeText':result=await engine.removePdfText(args.source,args.index,args.regionId);break;
-        case 'replaceText':result=await engine.replacePdfText(args.source,args.index,args.regionId,args.text);break;
+        case 'replaceText':result=await engine.replacePdfText(args.source,args.index,args.regionId,args.text,args.donors,args.limit);break;
         case 'findText':result=engine.findPdfText(args.source,args.index,args.needles);break;
         case 'redact':result=await engine.redactPdf(args.source,args.index,args.rects);break;
         case 'sanitize':result=await engine.sanitizePdf(args.source,args.indexes);break;

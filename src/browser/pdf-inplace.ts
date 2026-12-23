@@ -1,13 +1,15 @@
 // Edit a line of a digital PDF in place: the text-showing operators that draw
 // it get the new text in the line's own font (same resource, its own codes),
-// so the page looks as if it had been generated with the new value. Whatever
-// cannot be done exactly (a glyph the subset lacks, an unknown font type, a
+// so the page looks as if it had been generated with the new value. A letter
+// that font lacks is set in the closest open font, alone (pdf-donor.ts), when
+// the caller brings some. Whatever cannot be done (a letter no font draws closely, an unknown font type, a
 // shared form, a layout this cannot reproduce) throws Unsafe, and the caller
 // keeps the text-box path. The saved page is checked against the original
 // before it is used: other text, drawings and images must be unchanged.
 import {STD_KERNS} from './std-kerns';
 import * as mupdf from 'mupdf';
 import {tokenize,parseOps,parseToUnicode,codesOf,placeGlyphs,showOp,splitEdit,alignsRight,type Val,type Kern,type Placed,type Box} from '../pdf-content';
+import {chooseDonor,isFillFont,type Donor,type DonorFile} from './pdf-donor';
 import type {TextRegion} from '../text-regions';
 
 export class Unsafe extends Error{}
@@ -24,8 +26,8 @@ const at=(o:mupdf.PDFObject,...path:string[])=>o.isNull()?o:o.get(...path);
 
 type Glyphinfo={u:string;gid:number;w:number;adv:number;ink?:boolean};
 type Font={num:number;name:string;kind:'type0'|'simple'|'type3';size:1|2;embedded:boolean;win:boolean;mono?:boolean;tu?:Map<number,string>;info:Map<number,Glyphinfo>;used:Map<number,number>;kerns:Map<string,Kern[]>};
-type Src={obj:mupdf.PDFObject;text:string;num:number;uses:number;form:boolean};
-type Show={src:number;start:number;end:number;op:string;args:Val[];font:Font|null;size:number;tc:number;tw:number;th:number;ts:number;tr:number;ctm:M;
+type Src={obj:mupdf.PDFObject;text:string;num:number;uses:number;form:boolean;res:mupdf.PDFObject};
+type Show={src:number;start:number;end:number;op:string;args:Val[];font:Font|null;fname:string;size:number;tc:number;tw:number;th:number;ts:number;tr:number;ctm:M;
  pen0:number;pen1:number;k:number;sx:number;flat:boolean;glyphs:Glyph[];trailing:Kern[]};
 type Glyph={show:Show;code:number;u:string;x:number;y:number;adv:number;n:number;before:Kern[]};
 type Ev={t:'BT'}|{t:'Tm';m:M}|{t:'Td';x:number;y:number}|{t:'show';s:Show};
@@ -54,12 +56,12 @@ function loadFont(ref:mupdf.PDFObject,fonts:Map<number,Font|null>):Font|null{
 // The page's text-showing operators, in drawing order, with the state they draw in.
 function interpret(page:mupdf.PDFPage){
  const pageObj=page.getObject(),srcs:Src[]=[],events:Ev[]=[],fonts=new Map<number,Font|null>();
- type G={ctm:M;font:Font|null;size:number;tc:number;tw:number;th:number;tl:number;ts:number;tr:number};
- let g:G={ctm:page.getTransform() as M,font:null,size:0,tc:0,tw:0,th:1,tl:0,ts:0,tr:0},budget=0;
+ type G={ctm:M;font:Font|null;fname:string;size:number;tc:number;tw:number;th:number;tl:number;ts:number;tr:number};
+ let g:G={ctm:page.getTransform() as M,font:null,fname:'',size:0,tc:0,tw:0,th:1,tl:0,ts:0,tr:0},budget=0;
  const run=(streams:mupdf.PDFObject[],res:mupdf.PDFObject,depth:number,form:boolean)=>{
   const stack:G[]=[];
   for(const obj of streams){
-   const num=obj.isIndirect()?obj.asIndirect():0,text=read(obj),src=srcs.push({obj,text,num,uses:1,form})-1;
+   const num=obj.isIndirect()?obj.asIndirect():0,text=read(obj),src=srcs.push({obj,text,num,uses:1,form,res})-1;
    if((budget+=text.length)>64e6)throw new Unsafe('This page is too large to edit in place.');
    for(const o of parseOps(tokenize(text))){
     const a=o.args,n1=nums(a,1)?.[0];
@@ -77,12 +79,12 @@ function interpret(page:mupdf.PDFPage){
      case 'TL':if(n1!==undefined)g.tl=n1;break;
      case 'Ts':if(n1!==undefined)g.ts=n1;break;
      case 'Tr':if(n1!==undefined)g.tr=n1;break;
-     case 'Tf':{const name=a[0];if(name?.t==='name'&&a[1]?.t==='num'){g.size=a[1].v;const ref=at(res,'Font',name.v);g.font=ref.isNull()?null:loadFont(ref,fonts);}break;}
+     case 'Tf':{const name=a[0];if(name?.t==='name'&&a[1]?.t==='num'){g.size=a[1].v;g.fname=name.v;const ref=at(res,'Font',name.v);g.font=ref.isNull()?null:loadFont(ref,fonts);}break;}
      case 'gs':{const name=a[0];if(name?.t==='name'&&!at(res,'ExtGState',name.v,'Font').isNull())g.font=null;break;}
      case "'":case '"':case 'Tj':case 'TJ':{
       if(o.op==='"'){const m=nums(a.slice(0,2),2);if(m){g.tw=m[0];g.tc=m[1];}}
       if(o.op!=='Tj'&&o.op!=='TJ')events.push({t:'Td',x:0,y:-g.tl});
-      const s:Show={src,start:o.start,end:o.end,op:o.op,args:a,font:g.font,size:g.size,tc:g.tc,tw:g.tw,th:g.th,ts:g.ts,tr:g.tr,ctm:g.ctm,pen0:NaN,pen1:NaN,k:NaN,sx:NaN,flat:false,glyphs:[],trailing:[]};
+      const s:Show={src,start:o.start,end:o.end,op:o.op,args:a,font:g.font,fname:g.fname,size:g.size,tc:g.tc,tw:g.tw,th:g.th,ts:g.ts,tr:g.tr,ctm:g.ctm,pen0:NaN,pen1:NaN,k:NaN,sx:NaN,flat:false,glyphs:[],trailing:[]};
       if(s.font)for(const v of items(s))if(v.t==='str')for(const c of codesOf(v.v,s.font.size)??[])s.font.used.set(c,(s.font.used.get(c)??0)+1);
       events.push({t:'show',s});break;}
      case 'Do':{
@@ -217,9 +219,13 @@ function usedElsewhere(doc:mupdf.PDFDocument,index:number,nums:Set<number>){
  return hit;
 }
 
-export type Prediction={glyphs:{u:string;x:number;y:number}[];box:Box};
+// `added`: the letters set in another font, and which.
+export type Prediction={glyphs:{u:string;x:number;y:number}[];box:Box;added?:{letters:string[];font:string}};
+// A new character: a code of the line's own font, or a glyph of the donor's.
+type Letter={u:string;code:number;w:number;size:number;donor:boolean};
+type Laid=Placed&{set?:Letter};
 // Rewrites `region` (a line from detectPdfText) of page `index` to `text`.
-export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:number,region:TextRegion,regions:TextRegion[],text:string):Prediction{
+export async function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:number,region:TextRegion,regions:TextRegion[],text:string,donors:DonorFile[]=[],limit?:number):Promise<Prediction>{
  const page=doc.loadPage(index) as mupdf.PDFPage;
  try{
   const {srcs,events,fonts}=interpret(page);
@@ -239,11 +245,13 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
   if(id<0||mid.some((_,i)=>seg[p+i]!==id))throw new Unsafe('The change spans separately placed parts of this line. Edit each part on its own.');
   const distinct=(from:number,to:number)=>{const out:Glyph[]=[];for(let i=from;i<to;i++){const g=match[i];if(g&&seg[i]===id&&g!==out[out.length-1])out.push(g);}return out;};
   const P=distinct(0,p),Mid=distinct(p,midEnd),X=distinct(midEnd,before.length),run=[...P,...Mid,...X];
-  const ins=(Mid[0]??P[P.length-1]??X[0]).show,f=ins.font!;
+  const ins=(Mid[0]??P[P.length-1]??X[0]).show;
+  // The line's own font: an edit of a letter added before is still set in the font of the letters around it.
+  const lead=isFillFont(ins.font!.name)?run.map(g=>g.show).filter(s=>s.font&&!isFillFont(s.font.name)&&s.src===ins.src).sort((a,b)=>Math.abs(a.pen0-ins.pen0)-Math.abs(b.pen0-ins.pen0))[0]??ins:ins,f=lead.font!;
   if(f.kind==='type3')throw new Unsafe('This PDF font (Type 3) cannot be rewritten.');
   // Codes for the new characters: the font must map and draw each one.
   const fresh=after.slice(p,after.length-s);
-  const wanted=[...new Set(fresh)],choices=new Map<string,number>();
+  const wanted=[...new Set(fresh)],choices=new Map<string,number>(),lacking:string[]=[];let donor:Donor|undefined;
   if(wanted.length){
    const candidates=f.kind==='type0'?[...f.tu??[]].filter(([,u])=>wanted.includes(u)).map(([c])=>c):Array.from({length:256},(_,i)=>i);
    probe(pdoc,f,candidates,true);
@@ -251,11 +259,19 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
     const undefinedWin=(c:number)=>f.win&&[0x7f,0x81,0x8d,0x8f,0x90,0x9d].includes(c)&&!f.used.has(c);
     const ok=candidates.filter(c=>{const g=f.info.get(c);return !!g&&g.u===ch&&g.gid>0&&g.w>0&&!undefinedWin(c)&&(space(ch)||g.ink===true)&&(!f.embedded||space(ch)||Math.abs(g.adv-g.w)<=Math.max(2,.05*g.w));});
     const cp=ch.codePointAt(0)!,best=ok.sort((a,b)=>(f.used.get(b)??0)-(f.used.get(a)??0)||+(b===cp)-+(a===cp)||a-b)[0];
-    if(best===undefined)throw new Unsafe(f.kind==='type0'&&!f.tu?'This PDF font has no Unicode map.':`This PDF's font has no “${ch}”.`);
+    if(best===undefined){if(f.kind==='type0'&&!f.tu)throw new Unsafe('This PDF font has no Unicode map.');if(!donors.length||space(ch))throw new Unsafe(`This PDF's font has no “${ch}”.`);lacking.push(ch);continue;}
     choices.set(ch,best);
    }
+   if(lacking.length){
+    probe(pdoc,f,[...f.used.keys()],true);const own=new Map<string,{code:number;w:number}>();for(const c of f.used.keys()){const g=f.info.get(c);if(g?.ink&&Array.from(g.u).length===1&&!own.has(g.u))own.set(g.u,{code:c,w:g.w});}
+    donor=await chooseDonor(pdoc,f.num,f.size,own,lacking,donors,limit);
+    if(!donor)throw new Unsafe(`This PDF's font has no “${lacking[0]}”, and no font here comes close enough to its letters to add ${lacking.length>1?'them':'it'}.`);
+   }
   }
-  const codes=fresh.map(ch=>choices.get(ch)!),width=(c:number)=>((f.info.get(c)!.w/1000)*ins.size+ins.tc+(f.size===1&&c===32?ins.tw:0))*ins.th*ins.sx;
+  const sets=fresh.map((u):Letter=>{const code=choices.get(u);return code===undefined?{u,code:donor!.gid(u),w:donor!.width(u),size:Math.round(lead.size*donor!.ratio*1e3)/1e3,donor:true}:{u:f.info.get(code)!.u,code,w:f.info.get(code)!.w,size:lead.size,donor:false};});
+  const codes=sets.filter(c=>!c.donor).map(c=>c.code),width=(c:Letter)=>((c.w/1000)*c.size+ins.tc+(!c.donor&&f.size===1&&c.code===32?ins.tw:0))*ins.th*ins.sx;
+  // Figures of one width: an added one takes that width too, in the middle of it, so columns stay aligned.
+  const figures=[...f.used.keys()].map(c=>f.info.get(c)).filter(g=>g&&/^\p{Nd}$/u.test(g.u)).map(g=>g!.w),figure=figures.length>1&&figures.every(w=>Math.abs(w-figures[0])<=1)?figures[0]:undefined;
   // New letter pairs need evidence from this font on this page. A subset often
   // omits its producer's kerning/shaping tables: an unseen AV or To pair must
   // not silently acquire zero kerning. Numbers/punctuation keep the PDF's own
@@ -290,12 +306,23 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
    if(known===undefined&&/^\p{L}+$/u.test(left)&&/^\p{L}+$/u.test(right))throw new Unsafe(`This PDF does not establish the original spacing for “${left}${right}”.`);
    return known;
   };
+  // Beside an added letter (and for new pairs of that edit) the added font's own
+  // kerning, on a page whose producer kerns; none on a page that shows none.
+  // (A short line may hold no pair its font kerns: another font of the page then tells, unless this one's own pairs say no.)
+  const adjusted=(font:Font)=>[...font.kerns].some(([key,k])=>key.split(',').every(c=>/^\p{L}+$/u.test(font.info.get(+c)?.u??''))&&Math.abs(k.reduce((n,x)=>n+x.v,0))>15);
+  const kerns=!pitched&&!unkerned&&(adjusted(f)||!telling.length&&[...fonts.values()].some(o=>o&&o!==f&&adjusted(o)));
+  type Side={u:string;code?:number};
+  const between=(l:Side|undefined,r:Side|undefined):Kern[]|undefined=>{
+   if(!l||!r)return;
+   if(l.code!==undefined&&r.code!==undefined&&(!donor||f.kerns.has(l.code+','+r.code)))return kern(l.code,r.code);
+   if(!donor||!kerns)return [];const v=-donor.kern(l.u,r.u);return v?[{raw:String(v),v}]:[];
+  };
   const effect=(k?:Kern[])=>-(k?.reduce((n,x)=>n+x.v,0)??0)*ins.k;
   // The new codes from the end of the kept start, with the producer's kerning.
-  const lastP=P[P.length-1],firstX=X[0],same=(g?:Glyph)=>g&&g.show.font===f?g.code:undefined;
+  const lastP=P[P.length-1],firstX=X[0],same=(g?:Glyph):Side|undefined=>!g?undefined:g.show.font===f?{u:g.u,code:g.code}:isFillFont(g.show.font?.name??'')?{u:g.u}:undefined;
   const lastM=Mid[Mid.length-1],a=lastP?lastP.x+lastP.adv:(Mid[0]??firstX).x,b=firstX?firstX.x:lastM?lastM.x+lastM.adv:a;
-  let x=0,prev=same(lastP);const placed:Placed[]=codes.map(code=>{const k=kern(prev,code);x+=effect(k);const g={code,x,adv:width(code),before:k};x+=g.adv;prev=code;return g;});
-  const tail=firstX&&same(firstX)!==undefined?kern(prev,firstX.code):undefined;x+=effect(tail);
+  let x=0,prev=same(lastP);const placed:Laid[]=sets.map(set=>{const me:Side=set.donor?{u:set.u}:{u:set.u,code:set.code},k=between(prev,me);x+=effect(k);const room=set.donor&&figure!==undefined&&/^\p{Nd}$/u.test(set.u)?((figure/1000)*lead.size+ins.tc)*ins.th*ins.sx-width(set):0,g:Laid={code:set.code,x:x+room/2,adv:width(set),before:k,set};x+=g.adv+room;prev=me;return g;});
+  const tail=firstX&&same(firstX)!==undefined?between(prev,same(firstX)):undefined;x+=effect(tail);
   const delta=x-(b-a);
   if(!run.every(g=>g.show.flat&&Number.isFinite(g.show.pen1))||!ins.flat)throw new Unsafe('This line is not set horizontally.');
   // Keep the right edge of a right-aligned run (an amount in a column), else its start.
@@ -306,7 +333,7 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
   const startShift=right?-delta:0,endShift=right?0:delta,desired=new Map<Glyph,number>();
   for(const g of P)desired.set(g,g.x+startShift);for(const g of X)desired.set(g,g.x+endShift);
   placed.forEach(g=>g.x+=a+startShift);
-  const layout=[...P.map(g=>({u:g.u,x:desired.get(g)!,adv:g.adv,y:g.y})),...placed.map(g=>({u:f.info.get(g.code)!.u,x:g.x,adv:g.adv,y:ins.glyphs[0].y})),...X.map(g=>({u:g.u,x:desired.get(g)!,adv:g.adv,y:g.y}))];
+  const layout=[...P.map(g=>({u:g.u,x:desired.get(g)!,adv:g.adv,y:g.y})),...placed.map(g=>({u:g.set!.u,x:g.x,adv:g.adv,y:ins.glyphs[0].y})),...X.map(g=>({u:g.u,x:desired.get(g)!,adv:g.adv,y:g.y}))];
   const newL=layout.length?Math.min(...layout.map(g=>g.x)):a+startShift,newR=layout.length?Math.max(...layout.map(g=>g.x+g.adv)):newL;
   // The moving edge must not run into other text, nor leave text it touched
   // (the line goes on in another style, which would have to move too).
@@ -316,12 +343,19 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
    if(gap<.3*region.size)throw new Unsafe('This text runs on into the text next to it, which would have to move too.');
    if(right?newL<runBox.left-gap+.1:newR>runBox.right+gap-.1)throw new Unsafe('The new text would run into the text next to it.');
   }
+  // The added font, on the resources the line's own operator reads.
+  let extra='';
+  if(donor){
+   const fonts_=srcs[ins.src].res.get('Font');if(!fonts_.isDictionary())throw new Unsafe('This PDF keeps its fonts where a letter cannot be added.');
+   for(let n=1;;n++){extra='Bide'+n;if(fonts_.get(extra).isNull())break;}fonts_.put(extra,donor.embed(doc,lacking));
+  }
+  const setIn=(name:string,size:number)=>{if(!/^[\w.+-]+$/.test(name))throw new Unsafe('This PDF font has a name that cannot be written again.');return `/${name} ${size} Tf`;};
   // Rewrite each operator that draws part of the run, or gets the new codes.
   const touched=[...new Set([...run.map(g=>g.show),ins])],edits=new Map<number,{start:number;end:number;text:string}[]>();
   for(const sh of touched){
    const src=srcs[sh.src];
    if(!sh.font||!sh.flat||!Number.isFinite(sh.pen1))throw new Unsafe('This line is not set horizontally.');
-   const list:Placed[]=[];let changed=false,prevKept:Glyph|undefined;
+   const list:Laid[]=[];let changed=false,prevKept:Glyph|undefined;
    const insertHere=()=>{list.push(...placed);changed=true;prevKept=undefined;};
    sh.glyphs.forEach(g=>{
     if(sh===ins&&(Mid.length?g===Mid[0]:!lastP&&g===firstX))insertHere();
@@ -334,8 +368,22 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
    if(!changed)continue;
    if(src.uses!==1)throw new Unsafe('This text is in a form drawn more than once.');
    const first=items(sh).find(v=>v.t==='str') as {raw:string;hex:boolean}|undefined;
-   const op=showOp(sh.op,placeGlyphs(sh.pen0,sh.pen1,sh.k,list,sh.trailing),{size:sh.font.size,hex:first?.hex??sh.font.size===2,upper:/[A-F]/.test(first?.raw??'')&&!/[a-f]/.test(first?.raw??''),
-    aw:sh.args[0]?.t==='num'?sh.args[0].raw:undefined,ac:sh.args[1]?.t==='num'?sh.args[1].raw:undefined});
+   const style={size:sh.font.size,hex:first?.hex??sh.font.size===2,upper:/[A-F]/.test(first?.raw??'')&&!/[a-f]/.test(first?.raw??''),
+    aw:sh.args[0]?.t==='num'?sh.args[0].raw:undefined,ac:sh.args[1]?.t==='num'?sh.args[1].raw:undefined};
+   // Which font a glyph of the list is set in, when not the operator's own.
+   const other=(g:Laid)=>g.set?.donor?{name:extra,size:g.set.size,bytes:2 as const}:g.set&&sh.font!==f?{name:lead.fname,size:lead.size,bytes:f.size}:undefined;
+   let op:string;
+   if(!list.some(other))op=showOp(sh.op,placeGlyphs(sh.pen0,sh.pen1,sh.k,list,sh.trailing),style);
+   else{
+    // One operator in several fonts: each run with its own Tf, the pen carried over.
+    const runs:{at?:ReturnType<typeof other>;list:Laid[]}[]=[];for(const g of list){const at=other(g),last=runs[runs.length-1];if(last&&last.at?.name===at?.name&&last.at?.size===at?.size)last.list.push(g);else runs.push({at,list:[g]});}
+    const out=sh.op==="'"?['T*']:sh.op==='"'?[`${style.aw} Tw ${style.ac} Tc T*`]:[];let pen=sh.pen0,now='';
+    for(const {at,list:part} of [...runs,{at:undefined,list:[] as Laid[]}]){
+     const size=at?.size??sh.size,k=sh.k*size/sh.size,name=setIn(at?.name??sh.fname,size),end=part.length?part[part.length-1].x+part[part.length-1].adv:sh.pen1,pieces=placeGlyphs(pen,end,k,part);
+     if(name!==(now||setIn(sh.fname,sh.size)))out.push(name);now=name;if(pieces.length)out.push(showOp('TJ',pieces,{size:at?.bytes??sh.font.size,hex:at?.bytes===2||style.hex,upper:style.upper}));pen=end;
+    }
+    op=out.join(' ');
+   }
    edits.get(sh.src)?.push({start:sh.start,end:sh.end,text:op})??edits.set(sh.src,[{start:sh.start,end:sh.end,text:op}]);
   }
   if(!edits.size)throw new Unsafe('Nothing to change.');
@@ -343,7 +391,7 @@ export function rewriteText(doc:mupdf.PDFDocument,pdoc:mupdf.PDFDocument,index:n
   for(const [i,list] of edits){let t=srcs[i].text;for(const e of list.sort((a,b)=>b.start-a.start))t=t.slice(0,e.start)+e.text+t.slice(e.end);srcs[i].obj.writeStream(Uint8Array.from(t,c=>c.charCodeAt(0)));}
   // Where the new line's glyphs must be (its other parts stay), and the area that may change, for the check after saving.
   const rest=match.filter((g,i)=>g&&seg[i]!==id&&g!==match[i-1]) as Glyph[];
-  return {glyphs:[...layout,...rest].filter(g=>!space(g.u)),box:{left:Math.min(newL,runBox.left),right:Math.max(newR,runBox.right),top:runBox.top,bottom:runBox.bottom}};
+  return {glyphs:[...layout,...rest].filter(g=>!space(g.u)),box:{left:Math.min(newL,runBox.left),right:Math.max(newR,runBox.right),top:runBox.top,bottom:runBox.bottom},...(donor?{added:{letters:lacking,font:donor.name}}:{})};
  }finally{page.destroy();}
 }
 

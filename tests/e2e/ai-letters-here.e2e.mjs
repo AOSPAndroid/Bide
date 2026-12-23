@@ -32,9 +32,11 @@ test('a letter a PDF\'s font lacks is redrawn on this computer; the old text lea
   const page=await browser.newPage({viewport:{width:1400,height:900},acceptDownloads:true}),errors=[],outside=[];page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(!/^(data|blob):/.test(r.url())&&new URL(r.url()).hostname!=='127.0.0.1')outside.push(r.url());});
   const module=stand((await readFile(face)).toString('base64'));await page.route(/\/src\/browser\/emuru\.ts/,r=>r.fulfill({contentType:'text/javascript',body:module}));
+  // The offer comes when no font here is close to the PDF's letters: the app's own fonts are withheld.
+  const withheld=r=>r.abort();await page.route(/\.ttf$/,withheld);
   const original=await slip();await page.goto(server.resolvedUrls.local[0]+'app/');await page.locator('input[type=file][accept*=".psd"]').setInputFiles({name:'slip.pdf',mimeType:'application/pdf',buffer:original});
   const line=page.locator('button[aria-label^="Edit detected text: 69003 LYON"]').first();
-  const objects=()=>page.evaluate(async()=>(await (await import('/src/model.ts')).restoreLocal()).pages[0].canvas.objects??[]);
+  const objects=()=>page.evaluate(async()=>(await (await import('/src/model.ts')).restoreLocal())?.pages[0].canvas.objects??[]);
   const refuse=async()=>{await line.waitFor({timeout:120000});await line.press('Enter');await page.getByLabel('New text').fill('69003 LYON CEDEX');await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').getByText(/no “X”/).waitFor({timeout:60000});};
   await refuse();await page.locator('.ai-letters-consent').waitFor();const consent=await page.locator('.ai-letters-consent').innerText();
   assert.match(consent,/on this device\. Nothing is uploaded\..*499 MB/);assert.equal((await objects()).length,0);
@@ -46,7 +48,7 @@ test('a letter a PDF\'s font lacks is redrawn on this computer; the old text lea
   assert.deepEqual((await page.evaluate(()=>window.__asked)).at(-1),{styleText:'69003 LYON',text:'CEDEX'});
   let made=[];for(let i=0;i<100&&!made.length;i++){made=await objects();await page.waitForTimeout(100);}
   assert.equal(made.length,1);assert.equal(made[0].editedText,'69003 LYON CEDEX');assert.deepEqual(made[0].aiDrawn,['X'],'C, E and D come from the page\'s other lines');
-  await page.locator('.document-actions .primary').click();const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),page.getByRole('dialog',{name:'Export document',exact:true}).locator('.dialog-actions .primary').click()]);
+  await page.unroute(/\.ttf$/,withheld);await page.locator('.document-actions .primary').click();const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),page.getByRole('dialog',{name:'Export document',exact:true}).locator('.dialog-actions .primary').click()]);
   const before=parsed(original),after=parsed(await readFile(await file.path()));
   assert.equal(after.text.match(/69003/g)?.length,1,'the old line is no longer stored');assert.match(after.text,/69003 LYON CEDEX/);assert.match(after.text,/REF 004127-88/);
   // The line's own letters keep their place and weight, the X stands in the
@@ -59,7 +61,7 @@ test('a letter a PDF\'s font lacks is redrawn on this computer; the old text lea
   const x=inkOf(after,70+15*pitch-1,top,72+16*pitch,bottom);assert.ok(Math.abs(x.x-(70+15.5*pitch))<1,`the X is in its place (${x.x})`);
   await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await line.waitFor({timeout:60000});
   // Once the model is here and has worked, the same edit needs no second question.
-  await page.evaluate(()=>{window.__ready=true;});const asked=await page.evaluate(()=>window.__asked.length);
+  await page.route(/\.ttf$/,withheld);await page.evaluate(()=>{window.__ready=true;});const asked=await page.evaluate(()=>window.__asked.length);
   await line.press('Enter');await page.getByLabel('New text').fill('69003 LYON CEDEX');await page.getByRole('button',{name:'Apply',exact:true}).click();
   await page.waitForFunction(n=>window.__asked.length>n,asked,{timeout:120000});
   await page.waitForFunction(async()=>((await (await import('/src/model.ts')).restoreLocal()).pages[0].canvas.objects??[]).length===1,null,{timeout:120000});

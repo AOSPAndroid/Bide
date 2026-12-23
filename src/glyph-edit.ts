@@ -385,15 +385,18 @@ export function missingLetters(text:string,cells:Cell[],next:string){
 // Pixels of this line's letters within an analysis area (RGBA, width x height):
 // ink (contrast > 16 with the background, so anti-aliasing is included) in
 // 8-connected blobs that stay within rows [top, bottom). Blobs reaching outside
-// belong to a neighbouring line. Returns a 0/1 mask.
-export function ownInk(data:ArrayLike<number>,width:number,height:number,background:readonly number[],top:number,bottom:number){
- const n=width*height,ink=new Uint8Array(n),own=new Uint8Array(n),seen=new Uint8Array(n),stack:number[]=[],blob:number[]=[];
- for(let i=0;i<n;i++)ink[i]=Math.max(Math.abs(data[i*4]-background[0]),Math.abs(data[i*4+1]-background[1]),Math.abs(data[i*4+2]-background[2]))>16?1:0;
+// belong to a neighbouring line. A soft edge does not count as reaching outside
+// (less than 40% of the ink, at most `soft` rows out): letters run together by
+// blur were all left on the page for one faint row above the line. Returns a 0/1 mask.
+export function ownInk(data:ArrayLike<number>,width:number,height:number,background:readonly number[],top:number,bottom:number,soft=0){
+ const n=width*height,far=(i:number)=>Math.max(Math.abs(data[i*4]-background[0]),Math.abs(data[i*4+1]-background[1]),Math.abs(data[i*4+2]-background[2]));let full=0;if(soft)for(let i=Math.max(0,top)*width;i<Math.min(height,bottom)*width;i++)full=Math.max(full,far(i));
+ const ink=new Uint8Array(n),own=new Uint8Array(n),seen=new Uint8Array(n),stack:number[]=[],blob:number[]=[];
+ for(let i=0;i<n;i++)ink[i]=far(i)>16?1:0;
  for(let start=0;start<n;start++){
   if(!ink[start]||seen[start])continue;
   let inside=true;seen[start]=1;stack.push(start);blob.length=0;
   while(stack.length){
-   const p=stack.pop()!,x=p%width,y=(p-x)/width;blob.push(p);if(y<top||y>=bottom)inside=false;
+   const p=stack.pop()!,x=p%width,y=(p-x)/width;blob.push(p);if((y<top||y>=bottom)&&(y<top-soft||y>=bottom+soft||far(p)>full*.4))inside=false;
    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=width||ny>=height)continue;const q=ny*width+nx;if(ink[q]&&!seen[q]){seen[q]=1;stack.push(q);}}
   }
   if(inside)for(const p of blob)own[p]=1;

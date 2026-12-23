@@ -203,16 +203,14 @@ test('c) an amount in a Chromium-printed invoice is rewritten in its own subset'
  }finally{await page.close();}
 });
 
-test('d) a character the subset lacks, in a family the app has: the line is set again in that family, without asking',{timeout:300000},async()=>{
+test('d) a character the subset lacks, in a family the app has: added from that family, in place, without asking',{timeout:300000},async()=>{
  const original=await invoice(),{page,errors}=await open('invoice.pdf',original);
  try{
   await field(page,'EUR 785.65').waitFor({timeout:120000});
   const typed=await typeLine(page,field(page,'EUR 785.65'),t=>t.replace('EUR 785.65','EUR 785.65 Ω'));
-  await page.locator('.toast').filter({hasText:/held only some letters of Liberation Sans/}).waitFor({timeout:60000});
+  await page.getByText('only “Ω”, which it does not have, is added from Liberation Sans',{exact:false}).waitFor({timeout:120000});
   assert.equal(await page.getByRole('dialog',{name:'Edit PDF text'}).count(),0,'no dialog: the family is the PDF\'s own');
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
-  const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
-  assert.equal(layer?.text,typed);assert.equal(layer?.fontFamily,'Liberation Sans','the PDF font\'s own family');
+  assert.equal((await state(page)).canvas.objects.length,0,'no text box');assert.ok(lines(await download(page)).some(l=>typed.endsWith(l)||l.includes('785.65 Ω')),'real text in the file');
   assert.equal(await page.getByLabel('Edit image text with').inputValue(),'letters','the global default is unchanged');
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
@@ -245,44 +243,32 @@ test('g) in a monospaced font, letters never paired before are written in place 
  }finally{await page.close();}
 });
 
-test('h) a Courier line whose subset lacks a letter: said in the dialog; New font keeps it on one line in a Courier-weight face',{timeout:300000},async()=>{
+test('h) a Courier line whose subset lacks a letter: only that letter is added, on the pitch, and the line stays text',{timeout:300000},async()=>{
  const original=await subsetSlip(),{page,errors}=await open('slip.pdf',original);
  try{
   await field(page,'69003 LYON').waitFor({timeout:120000});await typeLine(page,field(page,'69003 LYON'),()=>'69003 LYON CEDEX');
   // The subset has no X.
-  await page.locator('.lettering-refusal').getByText(/no “X”/).waitFor({timeout:60000});
-  assert.equal(await page.getByRole('dialog',{name:'Something needs your attention'}).count(),0);
-  await page.getByRole('button',{name:'New font text box',exact:true}).click();
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
-  const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
-  assert.equal(layer.text,'69003 LYON CEDEX');
-  assert.equal(layer.fontFamily,'Cutive Mono','regular Courier gets a face of its stroke weight');
-  assert.equal(layer.charSpacing,-5.47,"set on Courier's 0.6 em pitch");
-  // One line: a longer value widens the box instead of wrapping onto the line below.
-  const [was]=find(original,'69003 LYON'),pitch=.6*12;
-  assert.ok(layer.height<layer.fontSize*1.5,`one line (height ${layer.height}, size ${layer.fontSize})`);
-  assert.ok(layer.width>=16*pitch-1,`the box holds all 16 characters (${layer.width})`);
-  assert.ok(Math.abs(layer.left-was.left)<1.5,`starts where the line did (${layer.left} vs ${was.left})`);
+  await page.getByText('only “X”, which it does not have, is added from',{exact:false}).waitFor({timeout:120000});
+  await field(page,'69003 LYON CEDEX').waitFor({timeout:60000});assert.equal((await state(page)).canvas.objects.length,0,'no text box over the page');
+  const edited=await download(page),[was]=find(original,'69003 LYON'),quads=find(edited,'69003 LYON CEDEX');assert.ok(quads.length,'one line of real text');const now={left:Math.min(...quads.map(q=>q.left)),right:Math.max(...quads.map(q=>q.right))};
+  assert.ok(Math.abs(now.left-was.left)<.5&&Math.abs(now.right-now.left-16*.6*12)<2,`sixteen characters on Courier's 0.6 em pitch (${JSON.stringify([was,now])})`);
+  assert.ok(/BIDEAA\+/.test(JSON.stringify(fonts(edited))),`the added letter's font says so (${JSON.stringify(fonts(edited))})`);
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
 
-test('i) a light Roboto line whose subset lacks a letter is set in Roboto Light on the original baseline: identical to the regenerated receipt',{timeout:300000},async()=>{
+test('i) a light Roboto line whose subset lacks letters gets them from Roboto Light, in place: identical to the regenerated receipt',{timeout:300000},async()=>{
  const original=await receipt(),reference=await receipt({merchant:'Borealis Air'}),{page,errors}=await open('receipt.pdf',original);
  try{
   await field(page,'Lumina Air').waitFor({timeout:120000});
+  // The light subset holds only L, u, m, i, n, a, A and r.
   await typeLine(page,page.locator('button[aria-label="Edit detected text: Lumina Air"]'),()=>'Borealis Air');
-  // The light subset holds only L, u, m, i, n, a, A and r: the app's own
-  // Roboto Light takes the line, without asking.
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA',null,{timeout:60000});await page.keyboard.press('Escape');
-  const layer=(await state(page)).canvas.objects.find(o=>o.type?.toLowerCase()==='textbox');
-  assert.equal(layer.fontFamily,'Roboto Light','its own family and weight (it was Liberation Sans Regular)');assert.equal(layer.fontWeight,'normal');
+  await page.getByText('added from Roboto Light',{exact:false}).waitFor({timeout:120000});assert.equal((await state(page)).canvas.objects.length,0,'still text of the PDF');
   const edited=await download(page),r=compare(edited,reference,union([...find(original,'Lumina Air'),...find(reference,'Borealis Air')]));report('i',r);
   assert.ok(r.pixels<=20&&r.mean<.1,`the download matches the regenerated receipt (${JSON.stringify(r)})`);
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
-
 
 test('j) equal-width letters in a proportional font do not establish unseen pair spacing, even with fixed-pitch PDF metadata',{timeout:300000},async()=>{
  // Helvetica and Liberation Sans have equal A/V advances, but their producer

@@ -45,11 +45,12 @@ test('AI letters: off until set, named before any upload, its letters read again
   const field=page.locator('button[aria-label^="Edit detected text: INVOICE 2870"]').first();await field.waitFor({timeout:240000});
   const objects=()=>page.evaluate(async()=>{const {restoreLocal}=await import('/src/model.ts');return (await restoreLocal()).pages[0].canvas.objects;});
   const before=await objects();
-  // No server set: the 5 the page lacks is refused, with no AI offer.
+  // No server set: the 5 the page lacks is drawn in the closest font, with no AI offer.
   await field.press('Enter');const input=page.getByLabel('New text');await input.fill('INVOICE 2875');
-  await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});
+  await page.getByRole('button',{name:'Apply',exact:true}).click();await page.getByText('only “5” is drawn in the matched font',{exact:false}).waitFor({timeout:120000});
   assert.equal(await page.getByRole('button',{name:'Redraw with AI'}).count(),0,'off until a server is set');
-  await page.getByRole('button',{name:'Cancel'}).click();
+  await page.getByRole('button',{name:'Undo (Ctrl Z)'}).click();await field.waitFor({timeout:60000});
+  for(let i=0;i<50&&(await objects()).some(o=>o.editedText);i++)await page.waitForTimeout(200);
   // The server is set in OCR settings (with a token).
   await page.locator('summary',{hasText:'OCR settings'}).click();await page.locator('summary',{hasText:'AI letters server'}).click();
   await page.getByLabel('AI letters server address').fill('http://ai.test');await page.getByLabel('AI letters server token').fill('a-long-invented-token-for-the-test');await page.getByLabel('AI letters server token').blur();
