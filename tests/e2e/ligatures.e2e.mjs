@@ -23,7 +23,7 @@ test('letter groups a face joins are drawn as one unit, and typed letter by lett
     const c=document.createElement('canvas');c.width=1400;c.height=200;const x=c.getContext('2d');x.translate(20+t.width/2,20+t.height/2);t._render(x);
     const d=x.getImageData(0,0,c.width,c.height).data;let right=0;for(let i=3;i<d.length;i+=4)if(d[i]>128)right=Math.max(right,(i>>2)%c.width);
     const m=g.measureText(line);
-    out[family]={units:units.length,letters:Array.from(line).length,joined:units.includes(group),inkRight:right-20,natural:m.actualBoundingBoxRight+(units.length-1)*1};
+    out[family]={units:units.length,letters:Array.from(line).length,joined:units.includes(group),inkRight:right-20,natural:m.actualBoundingBoxRight+(units.length-1)*1,width:t.width,advance:m.width,boxes:t.__charBounds?.[0]?.map(b=>+b.kernedWidth.toFixed(1)),alone:units.map(u=>+g.measureText(u).width.toFixed(1))};
    }
    // While typed: one unit a letter, then joined again.
    const canvas=new Canvas(document.createElement('canvas')),t=new Textbox('affiche',{fontFamily:'Raleway Light',fontSize:60,width:800,splitByGrapheme:true});t.recognizedKey='ocr:test';t.initDimensions();canvas.add(t);
@@ -36,7 +36,7 @@ test('letter groups a face joins are drawn as one unit, and typed letter by lett
   assert.ok(r.Carlito.joined&&r.Carlito.units===r.Carlito.letters-1,'"ti" is one unit in Carlito');
   assert.ok(r['Raleway Light'].joined&&r['Raleway Light'].units===r['Raleway Light'].letters-1,'"ff" is one unit in Raleway Light');
   assert.equal(r['Liberation Mono'].units,r['Liberation Mono'].letters,'a face that joins nothing keeps its letters');
-  for(const f of ['Carlito','Raleway Light'])assert.ok(Math.abs(r[f].inkRight-r[f].natural)<=4,`${f}: the line ends where the browser's own does (${r[f].inkRight} vs ${r[f].natural.toFixed(1)})`);
+  for(const f of ['Carlito','Raleway Light'])assert.ok(Math.abs(r[f].inkRight-r[f].natural)<=4,`${f}: the line ends where the browser's own does (${r[f].inkRight} vs ${r[f].natural.toFixed(1)}; ${JSON.stringify(r[f])})`);
   assert.deepEqual(r.typing,{before:5,typing:7,after:5},"\"ffi\" is one unit until the text is typed");
   assert.equal(r.plain,7);
   assert.deepEqual(errors,[]);

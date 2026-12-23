@@ -96,6 +96,8 @@ test('AI letters: off until set, named before any upload, its letters read again
   await page.getByRole('button',{name:'Apply',exact:true}).click();await page.locator('.lettering-refusal').waitFor({timeout:60000});
   await page.getByRole('button',{name:'Redraw with AI'}).click();
   await page.getByText('redrawn in its lettering by AI letters (ai.test)',{exact:false}).waitFor({timeout:120000});
+  // (The note of the edit before may still be on screen: wait for this one's own request.)
+  for(let i=0;i<300&&asked.at(-1).text!=='1875';i++)await page.waitForTimeout(100);
   assert.equal(asked.at(-1).text,'1875');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await server.close();}

@@ -181,7 +181,7 @@ test('editing image text reuses the original letters; find & replace fixes every
   const typed=await waitText(inline);sameFace(typed);assert.ok(typed.height<=initialText.height+.01,'inline OCR typing stays on one line');assert.ok(typed.width>edited.width,'inline typing widens the field');
   // An explicit line break is preserved, and ordinary design boxes still wrap.
   const multiline=requested+'\nAdded line';await page.getByLabel('Text content').fill(multiline);const broken=await waitText(multiline);
-  assert.ok(broken.height>initialText.height*1.5,'an explicit newline creates a second line');assert.equal(broken.width,typed.width,'explicit newlines do not trigger one-line fitting');
+  assert.ok(broken.height>initialText.height*1.5,`an explicit newline creates a second line (${JSON.stringify([initialText,typed,broken].map(o=>({text:o.text,height:o.height,width:o.width,size:o.fontSize,line:o.lineHeight,family:o.fontFamily,scaleY:o.scaleY})))})`);assert.equal(broken.width,typed.width,'explicit newlines do not trigger one-line fitting');
   await page.keyboard.press('Control+k');await page.keyboard.type('Add text box');await page.keyboard.press('Enter');await page.getByLabel('Text content').waitFor();
   const manualBefore=await waitText('Your text'),manual='An ordinary manual text box keeps its chosen width and wraps this longer sentence onto several lines.';
   await page.getByLabel('Text content').fill(manual);const manualAfter=await waitText(manual);
